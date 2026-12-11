@@ -1078,6 +1078,39 @@ static int adaptive_radix_tree_resume(kvspace_t *store, int32_t node_id, const c
     *out_offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value);
     return KVSPACE_OK;
 }
+#ifdef RECOVERY_TEST_HOOKS
+int kvspaceTestArtWalkFromNode(kvspace_t *store, uint64_t node_offset, const char *suffix,
+                               uint64_t *out_value_offset, int *out_start_moved) {
+    int32_t start_id = -1;
+    *out_value_offset = 0;
+    *out_start_moved = 0;
+    if (!store || !anchor_offset_valid(store, node_offset, &start_id))
+        return KVSPACE_ANCHOR_INVALID;
+    adaptive_radix_tree_header_t *start = adaptive_radix_tree_header(store, start_id);
+    int32_t live_id = adaptive_radix_tree_follow(store, start_id);
+    adaptive_radix_tree_header_t *live = live_id < 0 ? NULL : adaptive_radix_tree_header(store, live_id);
+    if (!start || !live)
+        return KVSPACE_ANCHOR_INVALID;
+    *out_start_moved = start->type == ADAPTIVE_RADIX_TREE_MOVED;
+    uint8_t key[ADAPTIVE_RADIX_TREE_PREFIX_MAX + 1024];
+    size_t prefix_length = live->prefix_len;
+    size_t suffix_length = strlen(suffix);
+    if (prefix_length > ADAPTIVE_RADIX_TREE_PREFIX_MAX || suffix_length >= 1024)
+        return KVSPACE_INVALID;
+    memcpy(key, live->prefix, prefix_length);
+    memcpy(key + prefix_length, suffix, suffix_length);
+    int32_t found = adaptive_radix_tree_walk(store, start_id, key, (int)(prefix_length + suffix_length),
+                                             0, NULL, NULL);
+    adaptive_radix_tree_header_t *found_header = found < 0 ? NULL : adaptive_radix_tree_header(store, found);
+    if (!found_header)
+        return KVSPACE_MISSING;
+    uint64_t value = adaptive_radix_tree_value_load(found_header);
+    if (!ADAPTIVE_RADIX_TREE_VALUE_HAS(value))
+        return KVSPACE_MISSING;
+    *out_value_offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value);
+    return KVSPACE_OK;
+}
+#endif
 int resolve_anchor(kvspace_t *store, const char *key,
                           const kvspace_anchor_t *anchor,
                           uint64_t *out_offset) {
