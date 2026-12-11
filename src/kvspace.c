@@ -471,8 +471,6 @@ static int realloc_key_locked(kvspace_t *store, const char *key,
                               uint64_t body_length, uint64_t attribute_length,
                               uint64_t *out_offset) {
     *out_offset = 0;
-    if (!key_text_valid(key))
-        return KVSPACE_INVALID;
     if (attribute_length > UINT16_MAX)
         return KVSPACE_INVALID;
     uint64_t need = KVSPACE_XVALUE_HEAD_LEN + body_length;
@@ -533,8 +531,6 @@ static int realloc_key_locked(kvspace_t *store, const char *key,
     return KVSPACE_OK;
 }
 static int free_key_locked(kvspace_t *store, const char *key) {
-    if (!key_text_valid(key))
-        return KVSPACE_INVALID;
     if (store_sync(store) != 0)
         return KVSPACE_BACKEND;
     if (storage_is_index_key(key)) {
