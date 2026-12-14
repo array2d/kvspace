@@ -1,0 +1,48 @@
+\section{Allocating a value without moving its neighbors}
+\label{section:allocation}
+
+\subsection{Four mappings with distinct lifetimes}
+
+A client that opens \texttt{shm:///tmp/example} maps four files. The main file at \texttt{/tmp/example} contains a control header and an append-only slab for the index. The file ending in \texttt{.retirement} holds a queue of allocations waiting for release. The other two files implement the separate layout of Nested Slot Boxes (\texttt{nestedslotboxmalloc})~\cite{nested}.
+
+\begin{description}
+\item[Head.] \texttt{.values.head} contains the allocator's tree, access records, and node pool. Only the allocator interprets these bytes.
+\item[Body.] \texttt{.values.body} contains the XValue records. Its first byte is $B_p$ in Equation~\eqref{equation:address}. Each record has its own header, body, and attributes, all \emph{inside} the allocator's Body.
+\end{description}
+
+The creator sets the logical lengths of Head and Body once. It supplies a node pool budget to the allocator's metadata size function and initializes a fresh, zeroed Head in separate mode. Other processes map the same files without initializing the tree again. An ordinary close releases local mappings. Destroying the allocator would prevent the next client from reopening the store.
+
+The index can grow independently. Each process reserves an address range and maps an initial 64~MiB slab after the control header. To grow the slab, a writer doubles its length, extends the file, and publishes the new length after mapping it. A reader that observes the change extends its own mapping at the same local base~\cite{maps}. This operation changes neither the allocator's tree nor the value base. New values consume free space in the existing Body. When it fills, a write can fail.
+
+\subsection{Choosing the size of a store}
+
+A Body of $8\cdot64^k$ bytes, for integer $k\geq1$, can be divided into 64 equal slots at each level down to eight-byte slots. An object uses up to 63 adjacent slots in one box. A slot can instead hold a child box. A 512-byte leaf uses two 64-bit masks in the Head to describe its free slots and object starts. Larger nodes and groups of leaf masks draw from the same pool.
+
+We budget 1,280 pool bytes per 32~KiB of Body, rounding up to a whole group. The default 512~GiB Body thus has a 20~GiB pool. To see why the pool matters, consider a fully subdivided tree. Each 32~KiB box holds sixteen leaf descriptions in its own record and needs two more records for the remaining 48 leaves. Counting one record for each box of at least 32~KiB and two extra records per bottom group gives
+\begin{equation}
+\label{equation:pool}
+N(k)=\frac{64^{k-1}-1}{63}+2\cdot64^{k-2},\qquad k\geq2.
+\end{equation}
+For $k=6$ this yields 50,597,953 records. At 384 bytes per record plus four bytes of pool overhead per record, the estimate is 18.3~GiB. The implementation uses the allocator's size function for the actual Head length. These are logical file sizes. Sparse backing lets a small workload touch few pages, but a successful mapping does not guarantee space for future writes.
+
+\subsection{Capacity belongs to an allocation}
+
+For a record of $r=16+b+a$ bytes, the allocator uses the smallest slot width $w$ in $8,512,32768,\ldots$ for which $r\leq63w$. The rounded capacity is
+\begin{equation}
+\label{equation:capacity}
+C(r)=w\left\lceil r/w\right\rceil .
+\end{equation}
+Here $r$ is the request at allocation time. The interface bounds $a$ by $2^{16}-1$ and $r$ by $2^{31}-1$. For example, 512 bytes occupy one 512-byte slot. A request for 513 bytes occupies two. A request can fail despite sufficient total free bytes if no box offers a long enough run or the Head lacks space for another node.
+
+\texttt{kvspaceRealloc} takes a path and the requested lengths. A writer first looks up the binding under the store lock.
+
+\begin{enumerate}
+\item If the binding is absent, allocate a record, clear its payload, write the header, and publish the offset.
+\item If the record exists, query its allocated capacity. When the request fits, rewrite only the header. Shrinking and expanding again can expose earlier bytes.
+\item If it does not fit, reserve a retirement entry, prepare a new record, publish its offset, and commit the old offset to the queue. Allocation failure cancels the reservation and leaves the original binding in place.
+\end{enumerate}
+
+A replacement starts with zeroed payload bytes. A client that needs the old contents must preserve them before requesting replacement. Copying between keys has a separate operation, \texttt{kvspaceCp}, which takes a temporary copy of the source and writes the destination.
+
+\paragraph{Who owns the bytes?}
+The allocator locks individual boxes to protect its Head. It can recycle empty boxes during an unsuccessful search. The store decides when to call the release operation for an XValue. Clients coordinate the actual reads and writes to its payload. None of these responsibilities can be inferred from a successful capacity query.

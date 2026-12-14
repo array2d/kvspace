@@ -1,0 +1,130 @@
+\section{Evaluation}
+\label{section:evaluation}
+
+We ask how much work a directory anchor saves, which observations survive a move, and how many small deletions the queue can absorb. We report observable outcomes separately from the cost model. The experiments exercise the library on one machine. They provide no distributed throughput or power-loss results.
+
+\subsection{Build and platform}
+
+We based the prototype on KVSpace commit \texttt{9e16c6a}~\cite{kvspace}. We compiled Nested Slot Boxes at commit \texttt{c919b08} with \texttt{blockmalloc} 0.2.0~\cite{nested}. We replaced the index allocator with the cursor in Section~\ref{section:index} and used a fixed Head and Body as in Section~\ref{section:allocation}. The public C interface, directory operations, and retirement policy are shared with the base implementation.
+
+We used Apple Clang 21 in CMake Release mode (\texttt{-O3}) on an Apple M4 with 16~GiB of memory, macOS 26.3, and 16~KiB pages. Lookup, movement, and queue experiments used the shared library with test hooks disabled. A separate build enabled test hooks for smaller stores and the regression suite. All eleven CTest targets passed, including the cross-process anchor, split mapping, value layout, and storage boundary tests. We updated the file names in the tests and checked alignment in place of an assumption that the first offset must be positive.
+
+\subsection{How much of a path can be reused?}
+\label{section:lookup}
+
+Each fresh store contains an explicit directory and one eight-byte value. The directory consists of a slash, $d-2$ repetitions of the byte \texttt{a}, and a final slash. Its child has the one-byte name \texttt{x}. We compare three operations on this same binding.
+
+\begin{enumerate}
+\item \emph{Root} resolves the complete $d+1$ byte key.
+\item \emph{Relative} resolves \texttt{x} from a previously acquired directory anchor.
+\item \emph{Acquire} obtains the anchor from the full directory path without resolving the child.
+\end{enumerate}
+
+For each directory length we ran two independent trials. Each trial used a fresh store, 5,000 warmup calls per operation, and 18 rounds of 100,000 calls per operation. We rotate the starting operation across rounds. One thread uses one handle with no concurrent mutation. We measure each batch with a monotonic clock, check the status and returned offset of every call, and divide by the completed call count. The timed region excludes key construction, value access, and store setup. The median is over all 36 batch means, so it does not estimate individual tail latency.
+
+\begin{table}[t]
+\centering
+\caption{Repeated lookup cost in nanoseconds per call. The last column gives the first reuse count that pays for one acquisition under Equation~\eqref{equation:reuse}. The directory length $d$ includes both slashes.}
+\label{table:lookup}
+\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrrr@{}}
+\toprule
+$d$ (bytes) & Root & Relative & Acquire & Calls \\
+\midrule
+3   & 18.4  & 12.9 & 14.5  & 3 \\
+32  & 45.0  & 11.2 & 41.9  & 2 \\
+128 & 155.5 & 11.2 & 150.4 & 2 \\
+512 & 534.8 & 11.5 & 530.3 & 2 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Root resolution and acquisition both process the directory prefix. Relative lookup checks the same one-byte suffix at every length. At $d=128$, the middle half of the batch means spanned 153.8--157.4~ns for root resolution and 10.9--11.3~ns for relative resolution. At $d=3$ the absolute difference between the medians fell to 5.5~ns (Table~\ref{table:lookup}).
+
+Let $T_f$, $T_s$, and $T_a$ be the costs of full lookup, suffix lookup, and anchor acquisition. For $T_f>T_s$, using one anchor for $n$ lookups costs less in the additive model when
+\begin{equation}
+\label{equation:reuse}
+T_a+nT_s<nT_f \quad\Longleftrightarrow\quad
+n>\frac{T_a}{T_f-T_s}.
+\end{equation}
+For $d=128$ the model predicts a cost of about 162~ns for a fresh anchor plus one lookup, compared with 155.5~ns from the root. Reuse for a second lookup reverses the comparison. These are estimates from separately timed operations. The test repeatedly visits one cached path and includes full-key validation in the root case. A larger working set, prefix invalidation, contention, or a longer suffix could change the result.
+
+\subsection{What survives movement?}
+\label{section:trace}
+
+We opened two handles to a fresh store and checked that their value bases differed. The writer created \texttt{/agent/42/}. The reader obtained an anchor before the writer inserted \texttt{step}. The writer filled its eight-byte body with the bytes \texttt{ABCDEFGH}. Reading at the same offset through the other base recovered all eight bytes.
+
+\begin{table}[t]
+\caption{The same directory anchor through two kinds of movement. The middle column reports the current directory location. The right column uses the original anchor at index offset 8 throughout. All offsets are in bytes.}
+\label{table:trace}
+\centering\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Operation & Directory & \texttt{step} \\
+\midrule
+Create eight-byte body & 8 & 472 \\
+Shrink to four, restore eight & 8 & 472 \\
+Add siblings \texttt{a}, \texttt{b}, \texttt{c}, \texttt{d} & 680 & 472 \\
+Request nine-byte body & 680 & 344 \\
+Delete \texttt{step} & 680 & Missing \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Four siblings made five children, forcing the smallest node to grow. The new directory offset was $680=8+112\cdot6$. The original anchor still resolved \texttt{step} at 472. With no attributes the initial record occupied $16+8=24$ bytes. A nine-byte body required 25 bytes and thus a new 32-byte allocation. The old anchor now resolved to 344, where all nine bytes were zero. The previous eight bytes had survived shrinking and regrowing in place, but the replacement did not copy them. Deletion removed the binding (Table~\ref{table:trace}). These offsets describe one allocation history. Other placements can satisfy the same contract.
+
+Two tests exercised cross-process access. In the split mapping test, inserting 16,000 keys of 600 bytes each grew the main file from 67,111,048 to 134,219,912 bytes. A second process that opened the store before the growth could read the first and last keys and write a new one. Only the index mapping grew. In the cross-process anchor test, a child used an anchor acquired before a node promotion to resolve \texttt{c} under \texttt{/mv/}.
+
+\subsection{When can the allocator reuse a slot?}
+
+With the smallest Body of 512 bytes, a 504-byte record fit. A request for 505 bytes failed and preserved the binding. To study reuse we then created a 32~KiB Body using the test hook. The root then has 64 slots of 512 bytes. An eight-byte value at \texttt{/step} occupied 24 bytes in a child box at offset 488. We filled the other 63 root slots with records of 496 payload bytes and 16 header bytes each.
+
+We asked for 497 payload bytes at \texttt{/step}. The extra byte required two adjacent root slots by Equation~\eqref{equation:capacity}. Allocation failed. The original binding and its eight bytes remained intact. We deleted the records at offsets 32,256 and 31,744 and tried again. The same request still failed because the two slots were retired. Closing the sole handle drained the queue on macOS. After reopening, we verified the original bytes and repeated the request. It succeeded at 31,744, the start of the released pair.
+
+In all three attempts the size of the Body and the requested length were identical. Deletion made the two keys disappear. Reclamation made their slots available.
+
+\subsection{When a byte threshold misses a full queue}
+\label{section:pressure}
+
+In a fresh store we created 32 distinct keys with zero-length bodies and attributes. The first record began at 496 and the last at zero. Resolving the last returned success and offset zero. Deletion changed its lookup result to missing. These observations exercise the presence bit in Equation~\eqref{equation:binding} and give a minimal 16-byte record for the next experiment.
+
+Let the queue hold $Q=2^{21}$ entries and let the byte trigger be $H=64$~MiB. Suppose no entries have been drained, each is committed, and the average retired capacity is $\bar c$. A full queue contains $Q\bar c$ pending bytes. The average size needed to reach the trigger by that time is
+\begin{equation}
+\label{equation:pressure}
+\bar c \geq H/Q = 32\ \text{bytes}.
+\end{equation}
+At equality the trigger first fires at capacity for a uniform stream. Canceled reservations can consume queue positions without contributing bytes, making a byte-only trigger even less informative.
+
+\begin{figure}[t]
+\centering
+\resizebox{.98\columnwidth}{!}{
+\begin{tikzpicture}[x=1cm,y=1cm]
+\draw[link=ink] (0,0) -- (7.7,0);
+\draw[link=ink] (0,0) -- (0,4.15);
+\foreach \y/\amount in {1.1/32,2.2/64,3.3/96}{
+  \node[detail,left] at (0,\y) {\amount};
+  \draw[ink!15] (0,\y) -- (7,\y);
+}
+\draw[retirebrown,dashed,thick] (0,2.2) -- (7.43,2.2);
+\draw[ink,densely dotted] (7,0) -- (7,3.82);
+\draw[indexblue,thick] (0,0) -- (7,3.3);
+\draw[valuegreen,very thick] (0,0) -- (7,1.1);
+\fill[valuegreen] (7,1.1) circle (2.5pt);
+\fill[indexblue] (4.6667,2.2) circle (2pt);
+\node[detail,above right] at (0,3.65) {Pending capacity (MiB)};
+\node[detail,anchor=west,text=retirebrown] at (.12,2.5) {64 MiB trigger};
+\node[detail,text=indexblue,above,rotate=25] at (5.59,2.68) {48 bytes};
+\node[detail,text=valuegreen,above,rotate=9] at (4.6,.74) {16 bytes};
+\node[detail,below] at (0,0) {0};
+\node[detail,below] at (3.5,0) {Half};
+\node[detail,below] at (7,0) {Full};
+\node[detail,below] at (3.5,-.47) {Retirement queue occupancy};
+\end{tikzpicture}}
+\caption{Derived pending bytes without draining, for two uniform object sizes. The 48-byte stream crosses the threshold at about two thirds of capacity. The measured endpoint for 16-byte records is 32~MiB at a full queue.}
+\Description{Two straight lines relate queue occupancy to bytes. The slope for 48-byte objects is three times that for 16-byte objects. Only the former reaches 64 MiB before the queue fills.}
+\label{figure:pressure}
+\end{figure}
+
+We repeatedly created and deleted the same empty value at \texttt{/k} without closing the handle. After 2,097,152 successful pairs the next creation succeeded, but deletion reported \texttt{KVSPACE\_BACKEND}. The key remained resolvable at its allocated offset. The diagnostic reported a head of zero, a tail of 2,097,152, and 33,554,432 pending bytes (Figure~\ref{figure:pressure}).
+
+This run measured exhaustion on macOS, where background draining is disabled. Equation~\eqref{equation:pressure} also identifies a problem for the Linux trigger if no other drain occurs. We did not run that experiment on Linux. A reclaimer could start on either high occupancy or high byte usage. If writers can reserve at most $\lambda$ entries per second and a round takes at most $\tau$ seconds, at least $\lceil\lambda\tau\rceil$ places must remain free at the start of a round to absorb those arrivals. If a reader can stall indefinitely, no finite margin guarantees progress. Writers must then wait or report failure.

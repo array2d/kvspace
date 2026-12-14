@@ -1,0 +1,12 @@
+\section{Introduction}
+\label{section:introduction}
+
+A worker updates the counter \texttt{/agent/42/step}. A monitor in another process wants to inspect the counter and several adjacent fields. It knows the worker's name for each field. It cannot use the worker's pointer because the two processes may map the store at different addresses. It could look up each field from the root on every sample. It could also remember the location of the counter. What happens to each choice when the worker adds a field, enlarges the counter, or deletes it?
+
+KVSpace implements a form of path-addressed memory that we call \emph{PathMemory}. A path selects a binding in a particular store. The binding contains the offset of a value in a shared byte region. Resolving the path requires an index traversal. Reading the selected value then requires only a local base address and that offset. A directory anchor lets a client keep the result of the common part of a traversal while resolving the current binding of each child.
+
+This separation matters even in one process. In our running example, inserting a fifth child relocates the directory node. An anchor obtained before that insertion still leads to the counter. Enlarging the counter by one byte then makes the path select a fresh allocation. The client must supply the new contents. Neither the directory's old location nor the counter's old location alone tells the client what bytes it can safely read.
+
+We make three distinctions explicit. First, we give a rule for choosing among a path, an anchor, and a value offset, and show how each survives different updates. Second, we follow the point at which a writer publishes a binding and the later point at which another process can use the payload. Third, we derive a bound on retirement queue occupancy and reproduce a failure that a byte budget alone misses. Section~\ref{section:evaluation} measures lookup costs and tests these boundaries. Section~\ref{section:case} follows a language client across the storage interface.
+
+We evaluate a prototype derived from the KVSpace C implementation~\cite{kvspace}. It separates the growing index from a fixed value region managed by Nested Slot Boxes~\cite{nested}. We retain the path interface and retirement protocol to study how the two interact with this allocation policy.

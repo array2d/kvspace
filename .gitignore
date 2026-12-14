@@ -20,3 +20,16 @@ workspace/
 
                                              
 /build*/
+
+/doc/overleaf/.git
+/doc/overleaf/.olcli.json
+/doc/overleaf/.olauth
+/doc/overleaf/.olignore.local
+/doc/overleaf/*.aux
+/doc/overleaf/*.fdb_latexmk
+/doc/overleaf/*.fls
+/doc/overleaf/*.log
+/doc/overleaf/*.out
+/doc/overleaf/*.synctex.gz
+/doc/overleaf/*.toc
+/doc/overleaf/main.pdf

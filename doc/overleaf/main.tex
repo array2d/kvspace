@@ -1,0 +1,79 @@
+\documentclass[sigplan,10pt,nonacm]{acmart}
+\settopmatter{printfolios=true,printccs=false,printacmref=false}
+\setcopyright{none}
+\citestyle{acmnumeric}
+\usepackage{amsmath}
+\usepackage{array}
+\usepackage{balance}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\definecolor{indexblue}{HTML}{184D77}
+\definecolor{valuegreen}{HTML}{116859}
+\definecolor{retirebrown}{HTML}{994313}
+\definecolor{ink}{HTML}{293648}
+\tikzset{
+  item/.style={rounded corners=2pt,draw=#1,fill=#1!6,line width=.7pt,
+    inner sep=5pt,align=center,text=ink,font=\small\sffamily},
+  link/.style={-{Stealth[length=2.1mm]},draw=#1,line width=.85pt},
+  detail/.style={font=\footnotesize\sffamily,align=center,text=ink}
+}
+\newcommand{\member}{\textperiodcentered}
+\newcommand{\sourcepath}[1]{\nolinkurl{#1}}
+\begin{document}
+\title[Path-Addressed Shared Memory in KVSpace]{Path-Addressed Shared Memory in KVSpace}
+\author{miaobyte}
+\renewcommand{\shortauthors}{miaobyte}
+
+\begin{abstract}
+Two processes can agree on a path even when they map the same bytes at different virtual addresses. KVSpace resolves a path to a byte offset and lets each process access the value in its own mapping. Repeated lookups can start from a directory anchor. We distinguish three events that affect such references differently. An index node can move and forward an old anchor, a value can outgrow its allocation and acquire a new offset, and a retired offset can eventually name unrelated bytes. We trace these events in a KVSpace prototype that stores the index in an append-only slab and allocates values with Nested Slot Boxes. On an Apple M4, one thread repeatedly resolved a one-byte suffix beneath a 128-byte directory. Median times per lookup were 11.2~ns with a reused anchor and 155.5~ns from the root. Acquiring the anchor cost 150.4~ns. A separate deletion experiment exhausted the retirement queue with only 32~MiB pending, half the byte threshold for starting reclamation. These results identify where a reusable path prefix helps and where the lifetime of a direct reference needs stronger coordination.
+\end{abstract}
+\keywords{shared memory, adaptive radix trees, path resolution, memory reclamation}
+\maketitle
+\setlength{\emergencystretch}{2em}
+\tolerance=1000
+
+\input{sections/01-introduction}
+\input{sections/02-background}
+\input{sections/03-design}
+\input{sections/04-memory-allocator}
+\input{sections/05-index}
+\input{sections/06-engine}
+\input{sections/07-osless}
+\input{sections/08-evaluation}
+\input{sections/09-case-study}
+\balance
+\input{sections/10-related}
+\input{sections/11-conclusion}
+
+\begin{thebibliography}{9}
+\raggedright
+\bibitem{art}
+Viktor Leis, Alfons Kemper, and Thomas Neumann. 2013.
+\href{https://doi.org/10.1109/ICDE.2013.6544812}{The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases}.
+In \emph{IEEE International Conference on Data Engineering}, 38--49.
+DOI 10.1109/ICDE.2013.6544812.
+
+\bibitem{boost}
+Ion Gazta\~naga. \href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/offset_ptr.html}{\emph{Mapping Address Independent Pointer: offset\_ptr}}.
+Boost.Interprocess documentation, release 1.86.0.
+
+\bibitem{maps}
+Linux man-pages project. \href{https://man7.org/linux/man-pages/man2/mmap.2.html}{\emph{mmap(2)}}. Linux system calls manual.
+
+\bibitem{lmdb}
+OpenLDAP Project. \href{https://github.com/LMDB/lmdb/blob/mdb.master/libraries/liblmdb/lmdb.h}{\emph{Lightning Memory-Mapped Database Library}}.
+Public interface, lifetime of \texttt{MDB\_val} in \texttt{lmdb.h}.
+
+\bibitem{rcu}
+Linux kernel documentation. \href{https://docs.kernel.org/RCU/whatisRCU.html}{\emph{What is RCU? Read, Copy, Update}}.
+
+\bibitem{kvspace}
+Array2D. \href{https://github.com/array2d/kvspace/tree/9e16c6a6146452974ba4a60fc1c20c296c380e54}{\emph{KVSpace}}. Base C implementation and tests, revision \texttt{9e16c6a}.
+
+\bibitem{nested}
+Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/c919b083a8b732fa2b7fc97912d57464ded8b7ca}{\emph{Nested Slot Boxes}}. Allocator source and layout, revision \texttt{c919b08}, with \href{https://github.com/array2d/blockmalloc/tree/ba9f50cd97017cfd27a9c65e815d3f2c10e0e781}{\texttt{blockmalloc} 0.2.0}.
+
+\bibitem{kvlang}
+Array2D. \href{https://github.com/array2d/kvlang/blob/aab5b5f621d1e510567334b3dd805189513a6cf6/kvlangxvalue/kvi/src/store.rs}{\emph{kvlang}}. Key and value inspector, \texttt{store.rs}, revision \texttt{aab5b5f}.
+\end{thebibliography}
+\end{document}

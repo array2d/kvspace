@@ -1,0 +1,10 @@
+\section{A language client sharing the directory}
+\label{section:case}
+
+The kvlang inspector illustrates which decisions can remain above the store~\cite{kvlang}. Consider the paths \texttt{/lib/iops/[3,0]} and \texttt{/lib/iops\member{}[0,1]}. The storage engine recognizes the slash and the member separator. It does not parse the bracketed coordinates into instruction or operand numbers. The same engine can store binary code, data, and execution state without assigning a type to a path.
+
+The Rust inspector's \sourcepath{Store::resolve} calls the C lookup with a null anchor, obtains its local base, decodes the two lengths, and copies the complete record into an owned byte vector. This is a deliberate use of the direct access interface. The copy lets the inspector retain bytes across later calls without depending on the original mapping or allocation. It still needs the source to remain valid during the copy.
+
+For a typed display, the inspector requests attribute tag 1 and interprets its bytes as a language type. To list children it obtains the count and maximum name length, reads the names into a buffer, then applies its own ordering function. For example, a language can put coordinate \texttt{[2]} before \texttt{[10]} even when their bytewise ordering differs. A storage client that has no coordinate syntax pays no sorting cost for that convention.
+
+A saved execution path can identify what another process should resolve. To resume a computation, the runtime also needs a consistent state for the instruction and its effects. A shared path does not by itself establish which effects completed before a crash.

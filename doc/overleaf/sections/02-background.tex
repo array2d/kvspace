@@ -1,0 +1,36 @@
+\section{What a reference means}
+\label{section:references}
+
+Let $S$ denote one store and $t$ an instant at which its index is stable. A successful lookup of key $k$ yields a byte offset $o$ in the value region. Process $p$ maps this region at $B_p$. With an active mapping and a live allocation, the addresses of the record and its payload are
+\begin{equation}
+\label{equation:address}
+\begin{aligned}
+D_{S,t}(k)&=o,\\
+\operatorname{record}_p(o)&=B_p+o,\\
+\operatorname{payload}_p(o)&=B_p+o+16.
+\end{aligned}
+\end{equation}
+The 16-byte difference is the value header. Neither $p$ nor $B_p$ appears in the directory binding. If $D_{S,t'}(k)$ changes, the arithmetic still produces an address for $o$. It gives no evidence about who now owns those bytes.
+
+\begin{table}[t]
+\caption{Choosing a reference for a client. Each row assumes the same store. Rebuilding a store invalidates its old numeric references.}
+\label{table:references}
+\centering\small
+\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{.65\columnwidth}@{}}
+\toprule
+Reference & Conditions for reuse \\
+\midrule
+Path & Resolve again to observe a new binding or a deletion. \\
+Directory anchor & Resolve each suffix and check its status. \\
+Value offset & Keep the allocation live and synchronize access to its bytes. \\
+Local pointer & Also keep the local mapping open. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{A name can be finer than a file.}
+One might give each field a separate file or put a private table of byte positions in a shared segment. KVSpace packages a common directory with the segment. A small counter and a large array can occupy separate allocations under a shared prefix. The library runs inside each process. The lookup returns an offset without transporting the payload through a server.
+
+\paragraph{Trust and synchronization.}
+All participants must agree on the layout, byte order, and synchronization rules. A process with access to the mapping can overwrite another process's data. Names provide organization and lookup. They do not enforce access control. We assume trusted clients and an external synchronization rule for concurrent access to mutable bytes. Table~\ref{table:references} summarizes what a client can retain.

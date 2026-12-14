@@ -1,0 +1,13 @@
+\section{Failure and platform boundaries}
+\label{section:platform}
+
+\paragraph{A process can disappear in the middle of a change.}
+The engine uses claim identifiers to associate lock ownership and queue reservations with registered participants. On Linux it can check a process identifier against its start time to distinguish a dead owner from a process that reused its identifier. It can clear an abandoned writer lock and repair an odd structure epoch. These actions allow another participant to attempt progress. They cannot reconstruct an arbitrary interrupted tree update. Nested Slot Boxes has a separate failure boundary~\cite{nested}. On Linux, detection of an abandoned allocator lock can invalidate the Head and abort a caller. On macOS a waiter can remain blocked. Clearing a store lock cannot repair that state.
+
+A reclaimer encountering a dead owner's reservation may skip the entry and leak storage. Replaying a possibly completed release could instead release an unrelated object that reused the same offset. In the current source the in-progress release marker uses zero for idle. A release at offset zero is therefore ambiguous in this diagnostic. A separate presence bit would distinguish these cases.
+
+\paragraph{Reopening has a narrower meaning than recovery.}
+A clean close and reopen can recover the same bindings from the mapped files. The store has no transaction log, no atomic commit spanning all four files, and no protocol for persisting a caller's partially written payload after a power loss. A directory copy can remove destination entries before a later copy fails. Other readers must not treat a sequence of subtree updates as an atomic transaction.
+
+\paragraph{Running without an operating system.}
+The address equation only needs a shared region and local bases. The current engine also needs file mapping and growth, process identity, interprocess synchronization, and a way to schedule reclamation. The Linux path uses futex waits and a maintenance thread. On macOS, background rounds are disabled and a closing handle can drain entries when it observes no other live handle. A bare-metal port would have to replace those services and define how abandoned writers and paused readers are distinguished. We have no measurements of such a port.

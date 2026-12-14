@@ -1,0 +1,56 @@
+\section{From a path to shared bytes}
+\label{section:design}
+
+\begin{figure*}[t]
+\centering
+\resizebox{.97\textwidth}{!}{
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[item=indexblue,minimum width=3.32cm,minimum height=1.16cm] (prefix) at (1.85,1.8) {Directory anchor\\\texttt{/agent/42/} at 8};
+\node[item=indexblue,minimum width=3.55cm,minimum height=1.16cm] (terminal) at (6.63,1.8) {Terminal node\\binding word $945$};
+\node[item=valuegreen,minimum width=3.3cm,minimum height=1.16cm] (value) at (11.21,1.8) {Value region\\offset $472$};
+\node[item=valuegreen,minimum width=3.2cm] (first) at (15.55,2.58) {Writer\\$B_w+472$};
+\node[item=valuegreen,minimum width=3.2cm] (second) at (15.55,1.02) {Monitor\\$B_m+472$};
+\draw[link=indexblue] (prefix) -- node[detail,above] {\texttt{step}} (terminal);
+\draw[link=ink] (terminal) -- node[detail,above] {$\div 2$} (value);
+\draw[link=valuegreen] (value.east) -- ++(.33,0) |- (first.west);
+\draw[link=valuegreen] (value.east) -- ++(.33,0) |- (second.west);
+\draw[indexblue,line width=.8pt] (.18,.69) -- (8.4,.69);
+\node[detail,below] at (4.29,.64) {Index coordinates \quad Node offset 8 is relative to the index slab};
+\draw[valuegreen,line width=.8pt] (9.54,.69) -- (12.88,.69);
+\node[detail,below] at (11.21,.64) {Shared record};
+\node[detail] at (15.55,1.8) {Different bases};
+\end{tikzpicture}}
+\caption{One binding, two local addresses. In the trace in Section~\ref{section:trace}, the directory starts at index offset 8. Integer division of the odd word 945 by two gives value offset 472. Both mappings expose the same record. The eight-byte payload starts at value offset 488.}
+\Description{An index anchor and suffix lead to a terminal node. Its decoded offset is added to the writer's or monitor's own mapping base.}
+\label{figure:translation}
+\end{figure*}
+
+\subsection{The directory and its two separators}
+
+An absolute key is a string of at most 1,023 bytes beginning with a slash. A slash separates path components. A middle dot (\texttt{\member}, encoded as the two bytes \texttt{C2 B7} in UTF-8) separates members. The parser rejects adjacent separators, including mixed pairs. A terminal separator denotes an index key. The store reserves \texttt{/.kvspace-meta} and its slash descendants. It compares bytes and does not interpret a component such as \texttt{42} as a number.
+
+The distinction between a value and a set of children is observable. In a fresh store, creating \texttt{/agent/42/step} suffices to list \texttt{step} beneath \texttt{/agent/42/}. An exact lookup of the directory can still report a missing value. Calling \texttt{kvspaceMkindex} on that directory installs its own zero-body record. The client can now take an anchor on the directory. Repeating this operation preserves an existing binding.
+
+A subtree has an explicit boundary. With the base \texttt{/a}, a recursive operation includes \texttt{/a}, \texttt{/a/b}, and \texttt{/a\member{}b}. It excludes \texttt{/ab}. The engine strips a trailing separator from the requested subtree root before applying this test. In contrast, listing a directory enumerates immediate names under the supplied prefix. It returns a sequence of null-terminated names in storage order. A size query supplies the required byte count. If the set changes between calls, a short buffer yields the required length again.
+
+\subsection{The read path}
+
+The client opens a store with \texttt{kvspaceConnect}. It can pass the full path and a null anchor to \texttt{kvspaceResolveOffset}. To reuse a prefix, it calls \texttt{kvspaceAnchorOf} once on the directory and passes the resulting anchor to the same lookup function with a suffix such as \texttt{step}. An empty suffix addresses the directory's own binding. A leading separator is illegal in a relative suffix. The stored depth counts bytes so that the full key still satisfies the length bound.
+
+The reader checks the mapped index length and traverses an adaptive radix tree~\cite{art}. An ordinary terminal node encodes its binding in one 64-bit word
+\begin{equation}
+\label{equation:binding}
+v=\begin{cases}
+0 & \text{no binding},\\
+2o+1 & \text{binding at offset }o.
+\end{cases}
+\end{equation}
+A reader obtains the presence bit and displacement with a single atomic load. In particular, $v=1$ denotes a valid value at offset zero. The return status distinguishes this result from a failed call that cleared its output. Section~\ref{section:index} describes the separate interpretation of a forwarding node.
+
+Figure~\ref{figure:translation} follows a successful lookup. The client obtains $B_p$ from \texttt{kvspaceXvalueInProcessAddress} and applies Equation~\eqref{equation:address}. The lookup neither calls the value allocator nor copies the body. The client can read a field in place, copy the record, or pass the \emph{path} to a process that will resolve it later. An offset alone cannot convey the right to read after deletion.
+
+\subsection{The value boundary}
+
+The stored record, called an \emph{XValue}, begins with an eight-byte body length $b$, a two-byte attribute length $a$, and six zero bytes. The body begins at byte 16 and attributes begin at $16+b$. The implementation uses the native header layout on the little-endian targets studied here. Each attribute contains a one-byte tag, a two-byte little-endian length, and that many bytes of data. A record with no body or attributes still occupies its header.
+
+For example, an eight-byte body and a five-byte attribute payload require $16+8+(1+2+5)=32$ bytes. The three framing bytes count toward $a$. The byte-level accessors scan the entire attribute region and reject a malformed tail or the retired tag 2 even after finding a requested tag. Resolving an offset does not scan this region. A client that needs validated attributes must use the appropriate accessor. Section~\ref{section:case} explains why a language type remains outside the storage contract.

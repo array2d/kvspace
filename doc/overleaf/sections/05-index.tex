@@ -1,0 +1,54 @@
+\section{How an anchor survives index growth}
+\label{section:index}
+
+An anchor stores an index node's byte offset, the observed structure epoch, the prefix depth in bytes, and a flag identifying a directory. A client obtains it from an explicitly bound directory. An unrelated insertion can advance the epoch without affecting that directory. Rejecting every anchor from an earlier epoch would discard useful work on unrelated paths.
+
+\subsection{Traversing bytes}
+
+KVSpace compresses up to ten bytes of common prefix into each node. On long unbranched paths, a node consumes ten prefix bytes and uses the next byte to select a child. A partial match during insertion splits the prefix. If the new key ends at the split, the new parent can hold the binding itself. This permits a directory to hold a value alongside its children.
+
+The adaptive radix tree changes representation as the number of children grows (Table~\ref{table:nodes}). For a key of length $L$ the work in a traversal is $O(L)$ at fixed maximum fan-out, excluding retries and mapping changes. An anchor removes the need to traverse and validate the full prefix again. The reader still validates the suffix and anchor and checks that the epoch stays constant during this traversal. The epoch recorded at acquisition need not match the current one.
+
+\begin{table}[t]
+\caption{Node sizes for the measured 64-bit build. Every node includes a 24-byte common header. The index rounds each node up to a whole number of 112-byte units.}
+\label{table:nodes}
+\centering\small
+\begin{tabular}{@{}r l r r@{}}
+\toprule
+Children & Edge lookup & Bytes & Units \\
+\midrule
+4 & Linear search & 48 & 1 \\
+16 & Binary search & 104 & 1 \\
+48 & Byte-to-slot table & 472 & 5 \\
+256 & Direct indexing & 1,048 & 10 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Forwarding one coordinate}
+
+The first eight bytes of the index slab are reserved so that a zero anchor can select the root. A writer appends a node of $s$ bytes by advancing a shared cursor by $\lceil s/112\rceil$ units. If the cursor started at unit $i$, the node's offset is $8+112i$. Only node starts are meaningful anchors. The engine checks bounds, alignment, allocation progress, and node fields. Clients must obtain anchors from the library because these checks do not authenticate arbitrary input bytes.
+
+The fifth distinct child requires a node with room for sixteen children. The writer allocates that node, transfers the prefix, binding and children, then stores the first unit number $j$ as $2j$ in the old node and marks it \texttt{MOVED}. The parent edge or root changes to point to the larger node. The old even word is a forwarding target only in a moved node. An ordinary value binding remains odd by Equation~\eqref{equation:binding}.
+
+\begin{figure}[t]
+\centering
+\resizebox{.97\columnwidth}{!}{
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[item=indexblue,minimum width=3cm] (old) at (1.5,2.15) {Saved anchor at 8\\\texttt{MOVED}, word 12};
+\node[item=indexblue,minimum width=3cm] (live) at (6.55,2.15) {Directory at 680\\Unit 6, five children};
+\node[item=ink,minimum width=3cm] (root) at (1.5,.25) {Current root\\Unit 6};
+\node[item=valuegreen,minimum width=3cm] (leaf) at (6.55,.25) {\texttt{step}\\Value offset 472};
+\draw[link=indexblue] (old) -- node[detail,above] {$12/2=6$} (live);
+\draw[link=ink] (root.east) -- ++(.81,0) |- ([yshift=-.31cm]live.west);
+\draw[link=valuegreen] (live) -- node[detail,right] {edge \texttt{s}} (leaf);
+\end{tikzpicture}}
+\caption{The fifth child moves the directory. The old anchor and the current root reach the same node at $8+112\cdot6=680$. The child still selects value offset 472.}
+\Description{The old node forwards to unit six. The new root already points there. Both traversals then take the edge for the first letter of step.}
+\label{figure:forward}
+\end{figure}
+
+An old anchor still lands at the original address (Figure~\ref{figure:forward}). The traversal follows the forwarding target and then resolves the suffix. Node growth is one-way. The four capacities permit three promotions for a single node, and the implementation bounds the forwarding loop to eight iterations. Deletion clears an ordinary binding and leaves the node allocated. This choice preserves the ability to follow an older anchor but consumes index space as distinct paths accumulate.
+
+\paragraph{Three meanings of absence.}
+After the last child disappears, a directory with its own binding can still be listed and returns zero children. After that binding is deleted, an old anchor can reach a node with no value. Resolving the empty suffix then reports \texttt{MISSING}. An invalid anchor instead reports \texttt{ANCHOR\_INVALID}. The same status can follow exhaustion of the 64 attempts allowed for an unstable relative traversal. The client may reacquire the anchor.
