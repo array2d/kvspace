@@ -72,6 +72,7 @@ if(BUILD_TESTING)
         "storage_abi|test_storage_abi"
         "xvalue_layout|test_xvalue_layout"
         "storage_boundary|test_storage_boundary"
+        "key_lookup|test_key_lookup"
     )
     foreach(pair IN LISTS KVSPACE_SHM_TEST_PAIRS)
         string(FIND "${pair}" "|" pair_sep)
