@@ -1,13 +1,11 @@
 \section{Failure and platform boundaries}
 \label{section:platform}
 
-\paragraph{A process can disappear in the middle of a change.}
-The engine uses claim identifiers to associate lock ownership and queue reservations with registered participants. On Linux it can check a process identifier against its start time to distinguish a dead owner from a process that reused its identifier. It can clear an abandoned writer lock and repair an odd structure epoch. These actions allow another participant to attempt progress. They cannot reconstruct an arbitrary interrupted tree update. Nested Slot Boxes has a separate failure boundary~\cite{nested}. On Linux, detection of an abandoned allocator lock can invalidate the Head and abort a caller. On macOS a waiter can remain blocked. Clearing a store lock cannot repair that state.
+\paragraph{A process exits without closing.}
+Up to 64 connections can register writer identities. A new connection reuses an empty slot or one whose process is dead. Linux checks a process identifier and its start time. On macOS a reused process identifier can hide a dead owner. A child must open a fresh connection after a fork. Registration tracks lock owners, and does not affect the lifetime of any value. A process that dies while providing application-level synchronization can still leave other clients waiting.
 
-A reclaimer encountering a dead owner's reservation may skip the entry and leak storage. Replaying a possibly completed release could instead release an unrelated object that reused the same offset. In the current source the in-progress release marker uses zero for idle. A release at offset zero is therefore ambiguous in this diagnostic. A separate presence bit would distinguish these cases.
+\paragraph{A writer stops during an update.}
+The engine associates the writer lock with a registered claim. A successor can take over an abandoned lock and repair an odd structure epoch. This permits another attempt to traverse the index. It cannot reconstruct a partially changed node. A crash after clearing a binding but before freeing the allocation can leak space. The allocator has a separate failure boundary~\cite{nested}. Detection of an abandoned allocator lock on Linux can invalidate the Head. A waiter on macOS can remain blocked.
 
-\paragraph{Reopening has a narrower meaning than recovery.}
-A clean close and reopen can recover the same bindings from the mapped files. The store has no transaction log, no atomic commit spanning all four files, and no protocol for persisting a caller's partially written payload after a power loss. A directory copy can remove destination entries before a later copy fails. Other readers must not treat a sequence of subtree updates as an atomic transaction.
-
-\paragraph{Running without an operating system.}
-The address equation only needs a shared region and local bases. The current engine also needs file mapping and growth, process identity, interprocess synchronization, and a way to schedule reclamation. The Linux path uses futex waits and a maintenance thread. On macOS, background rounds are disabled and a closing handle can drain entries when it observes no other live handle. A bare-metal port would have to replace those services and define how abandoned writers and paused readers are distinguished. We have no measurements of such a port.
+\paragraph{Reopening and durability.}
+A clean close and reopen preserves bindings. The store has no transaction log or atomic commit across its three files. A copy can remove destination entries before a later allocation fails. After a crash the application must determine which payload writes completed. A port to a system without processes would need new definitions of participant identity, synchronization, and failure detection. Our experiments use macOS files and mappings throughout.

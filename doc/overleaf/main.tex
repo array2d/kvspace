@@ -9,7 +9,7 @@
 \usetikzlibrary{arrows.meta,positioning,calc}
 \definecolor{indexblue}{HTML}{184D77}
 \definecolor{valuegreen}{HTML}{116859}
-\definecolor{retirebrown}{HTML}{994313}
+\definecolor{eventbrown}{HTML}{994313}
 \definecolor{ink}{HTML}{293648}
 \tikzset{
   item/.style={rounded corners=2pt,draw=#1,fill=#1!6,line width=.7pt,
@@ -25,7 +25,7 @@
 \renewcommand{\shortauthors}{miaobyte}
 
 \begin{abstract}
-Two processes can agree on a path even when they map the same bytes at different virtual addresses. KVSpace resolves a path to a byte offset and lets each process access the value in its own mapping. Repeated lookups can start from a directory anchor. We distinguish three events that affect such references differently. An index node can move and forward an old anchor, a value can outgrow its allocation and acquire a new offset, and a retired offset can eventually name unrelated bytes. We trace these events in a KVSpace prototype that stores the index in an append-only slab and allocates values with Nested Slot Boxes. On an Apple M4, one thread repeatedly resolved a one-byte suffix beneath a 128-byte directory. Median times per lookup were 11.2~ns with a reused anchor and 155.5~ns from the root. Acquiring the anchor cost 150.4~ns. A separate deletion experiment exhausted the retirement queue with only 32~MiB pending, half the byte threshold for starting reclamation. These results identify where a reusable path prefix helps and where the lifetime of a direct reference needs stronger coordination.
+A process can cache a shared directory location even when it cannot safely cache a value address. KVSpace represents a key and its value as one binding. An adaptive radix tree retains forwarding nodes when directories grow, while removing a binding returns its storage immediately to a shared allocator. Clients exclude structural mutation during traversal and prevent replacement or deletion through their last access to a value. We examine the consequences for repeated path resolution, subtree deletion, and communication between processes. On an Apple M4, creating 32 records and deleting their subtree took 4.29~$\mu$s with one traversal versus 6.03~$\mu$s with repeated root searches under the same release policy. In a two-process exchange with explicit acknowledgments, the median of run means was 275~ns with immediate release and 383~ns with a retirement queue. Retaining old paths has a measurable cost. With 32 live keys, moving 100,000 deleted names from a neighboring directory into the target raised the median batch mean for deletion alone from 0.77 to 641~$\mu$s. The design favors workloads that reuse names and can order access to the associated values.
 \end{abstract}
 \keywords{shared memory, adaptive radix trees, path resolution, memory reclamation}
 \maketitle
@@ -41,11 +41,12 @@ Two processes can agree on a path even when they map the same bytes at different
 \input{sections/07-osless}
 \input{sections/08-evaluation}
 \input{sections/09-case-study}
+\raggedbottom
 \balance
 \input{sections/10-related}
 \input{sections/11-conclusion}
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{10}
 \raggedright
 \bibitem{art}
 Viktor Leis, Alfons Kemper, and Thomas Neumann. 2013.
@@ -67,11 +68,16 @@ Public interface, lifetime of \texttt{MDB\_val} in \texttt{lmdb.h}.
 \bibitem{rcu}
 Linux kernel documentation. \href{https://docs.kernel.org/RCU/whatisRCU.html}{\emph{What is RCU? Read, Copy, Update}}.
 
+\bibitem{hazard}
+Maged M. Michael. 2004.
+\href{https://doi.org/10.1109/TPDS.2004.8}{Hazard Pointers: Safe Memory Reclamation for Lock-Free Objects}.
+\emph{IEEE Transactions on Parallel and Distributed Systems} 15, 6, 491--504.
+
 \bibitem{kvspace}
-Array2D. \href{https://github.com/array2d/kvspace/tree/9e16c6a6146452974ba4a60fc1c20c296c380e54}{\emph{KVSpace}}. Base C implementation and tests, revision \texttt{9e16c6a}.
+Array2D. \href{https://github.com/array2d/kvspace/tree/facc19cffd6dbf45229809e382cae3a17b3dc14a}{\emph{KVSpace}}. Base implementation before the changes evaluated here, revision \texttt{facc19c}.
 
 \bibitem{nested}
-Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/c919b083a8b732fa2b7fc97912d57464ded8b7ca}{\emph{Nested Slot Boxes}}. Allocator source and layout, revision \texttt{c919b08}, with \href{https://github.com/array2d/blockmalloc/tree/ba9f50cd97017cfd27a9c65e815d3f2c10e0e781}{\texttt{blockmalloc} 0.2.0}.
+Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/v0.2.1}{\emph{Nested Slot Boxes} 0.2.1}. Release commit \texttt{764afe5}, with \href{https://github.com/array2d/blockmalloc/tree/v0.2.1}{\texttt{blockmalloc} 0.2.1}.
 
 \bibitem{kvlang}
 Array2D. \href{https://github.com/array2d/kvlang/blob/aab5b5f621d1e510567334b3dd805189513a6cf6/kvlangxvalue/kvi/src/store.rs}{\emph{kvlang}}. Key and value inspector, \texttt{store.rs}, revision \texttt{aab5b5f}.

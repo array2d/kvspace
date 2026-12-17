@@ -50,5 +50,10 @@ The fifth distinct child requires a node with room for sixteen children. The wri
 
 An old anchor still lands at the original address (Figure~\ref{figure:forward}). The traversal follows the forwarding target and then resolves the suffix. Node growth is one-way. The four capacities permit three promotions for a single node, and the implementation bounds the forwarding loop to eight iterations. Deletion clears an ordinary binding and leaves the node allocated. This choice preserves the ability to follow an older anchor but consumes index space as distinct paths accumulate.
 
+\paragraph{Splitting a prefix preserves the endpoint.}
+If the compressed prefix of the old node is $p\,c\,q$ and a new key diverges at byte $c$, the new parent stores $p$, its edge stores $c$, and the old node keeps $q$. Concatenating the three gives the original path to that node. The endpoint and its outgoing edges are unchanged, so the cached depth still counts all the bytes already consumed. Resuming from the endpoint reads the next edge without comparing the shortened prefix again.
+
 \paragraph{Three meanings of absence.}
 After the last child disappears, a directory with its own binding can still be listed and returns zero children. After that binding is deleted, an old anchor can reach a node with no value. Resolving the empty suffix then reports \texttt{MISSING}. An invalid anchor instead reports \texttt{ANCHOR\_INVALID}. The same status can follow exhaustion of the 64 attempts allowed for an unstable relative traversal. The client may reacquire the anchor.
+
+A successful single-key deletion of a directory requires that it have no children. Subtree deletion removes both the directory and its descendants. Later insertions may recreate descendants even without a directory record. An old coordinate then resumes at the same path and may find the new child. A fresh anchor still requires an explicit directory binding. The coordinate carries no incarnation number, so an application requiring a specific incarnation must keep its own identity information.

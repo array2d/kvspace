@@ -5,14 +5,9 @@
 
 Each structural writer takes a local mutex and then the store's shared write lock. Two processes may issue updates concurrently, but even updates to different directories serialize at this lock. The critical section can include allocation, clearing bytes, scanning a subtree, and copying values. A faster allocator alone cannot remove that serialization.
 
-The store uses three counters for different purposes.
-\begin{description}
-\item[Structure epoch.] A writer brackets index insertion with an odd epoch and a return to an even epoch. A reader starts at an even epoch, synchronizes its mappings, traverses the index, and retries if the epoch changed. A deletion clears a binding with an atomic compare-and-exchange without unlinking a node.
-\item[List generation.] Creating or deleting bindings advances a store-wide counter returned with a listing. A replacement of the value of an existing key leaves the membership unchanged. The counter is consequently unsuitable for validating a cached value offset.
-\item[Recovery epoch.] A reclaimer advances this counter to determine when retired allocations can be reused. It is independent of an anchor's observed structure epoch.
-\end{description}
+The structure epoch is even in a stable index. A writer increments it to an odd value before changing a binding and makes it even again after the index update. A reader waits for an even value, synchronizes its mapping and traverses the tree. A separate list generation changes when names appear or disappear. Replacing an existing binding can leave this counter unchanged.
 
-The epoch check can detect a concurrent insertion. It cannot protect a pointer after return or prove that all accesses to node fields are free of data races.
+A single-key deletion locates the bound terminal, clears its binding and returns the allocation to the shared allocator before the structure epoch becomes even. A subtree deletion locates the prefix once, visits live terminals within the separator boundary, and clears their bindings in one structure write interval. It skips similarly named neighbors such as \texttt{/ab} when deleting \texttt{/a}. It neither materializes all matching paths nor searches from the root for each terminal. Readers can wait throughout this interval, which includes the cost of returning the allocations.
 
 \subsection{Binding publication precedes payload completion}
 
@@ -22,38 +17,45 @@ For the counter, the worker can finish the eight-byte write and signal the monit
 
 \begin{figure*}[t]
 \centering
-\resizebox{.96\textwidth}{!}{
+\resizebox{.94\textwidth}{!}{
 \begin{tikzpicture}[x=1cm,y=1cm]
-\node[detail,anchor=west] at (0,3.7) {\textbf{Index binding}};
-\node[detail,anchor=west] at (0,2.42) {\textbf{Old allocation}};
-\node[detail,anchor=west] at (0,1.14) {\textbf{New allocation}};
-\draw[link=ink] (2.92,.32) -- (17.18,.32) node[right,detail] {Time};
-\foreach \x in {6.1,10.9,14.45}
+\node[detail,anchor=west] at (0,3.7) {\textbf{Binding}};
+\node[detail,anchor=west] at (0,2.42) {\textbf{Worker}};
+\node[detail,anchor=west] at (0,1.14) {\textbf{Monitor}};
+\draw[link=ink] (2.55,.32) -- (17.18,.32) node[right,detail] {Time};
+\foreach \x in {5,8.5,13.5}
   \draw[ink!55,densely dashed] (\x,.34) -- (\x,4.22);
-\node[item=indexblue,minimum height=.78cm,minimum width=3.05cm] at (4.5,3.7) {Offset 472};
-\node[item=indexblue,minimum height=.78cm,minimum width=10.85cm] at (11.6,3.7) {Offset 344};
-\node[item=valuegreen,minimum height=.78cm,minimum width=3.05cm] at (4.5,2.42) {Live};
-\node[item=retirebrown,minimum height=.78cm,minimum width=8.18cm] at (10.28,2.42) {Retired \quad earlier readers may still hold 472};
-\node[item=ink,minimum height=.78cm,minimum width=2.40cm] at (15.75,2.42) {Reusable};
-\node[item=valuegreen,minimum height=.78cm,minimum width=3.05cm] at (4.5,1.14) {Prepare header};
-\node[item=retirebrown,minimum height=.78cm,minimum width=4.62cm] at (8.5,1.14) {Caller fills bytes};
-\node[item=valuegreen,minimum height=.78cm,minimum width=5.98cm] at (14,1.14) {Ready for coordinated readers};
-\node[detail,above] at (6.1,4.22) {Publish binding};
-\node[detail,above] at (10.9,4.22) {Signal ready};
-\node[detail,above] at (14.45,4.22) {Grace period ends};
+\node[item=indexblue,minimum height=.78cm,minimum width=2.25cm] at (3.75,3.7) {Offset 472};
+\node[item=indexblue,minimum height=.78cm,minimum width=8.25cm] at (9.25,3.7) {Offset 344};
+\node[item=ink,minimum height=.78cm,minimum width=3.20cm] at (15.25,3.7) {Absent};
+\node[item=valuegreen,minimum height=.78cm,minimum width=2.25cm] at (3.75,2.42) {Grow};
+\node[item=eventbrown,minimum height=.78cm,minimum width=3.25cm] at (6.75,2.42) {Fill bytes};
+\node[item=valuegreen,minimum height=.78cm,minimum width=4.75cm] at (11,2.42) {Wait for acknowledgment};
+\node[item=eventbrown,minimum height=.78cm,minimum width=3.2cm] at (15.25,2.42) {Can reuse 344};
+\node[item=ink,minimum height=.78cm,minimum width=5.75cm] at (5.5,1.14) {Wait for signal};
+\node[item=valuegreen,minimum height=.78cm,minimum width=4.75cm] at (11,1.14) {Resolve and read};
+\node[item=ink,minimum height=.78cm,minimum width=3.2cm] at (15.25,1.14) {No access};
+\node[detail,above] at (5,4.22) {Replace and free 472};
+\node[detail,above] at (8.5,4.22) {Signal ready};
+\node[detail,above] at (13.5,4.22) {Acknowledge, then delete};
 \end{tikzpicture}}
-\caption{One admissible ordering of a replacement. The writer publishes offset 344 before the client finishes the payload. The application supplies the readiness signal. The old allocation at 472 must survive earlier readers. The grace period can finish before or after the readiness signal.}
-\Description{The index switches to a new offset while the old allocation remains retired. The new payload has a separate readiness event. A later barrier allows reuse of the old allocation.}
+\caption{The application orders the worker's updates and the monitor's access. The worker has exclusive access before growth. The acknowledgment precedes deletion. Only the binding row is managed by the store.}
+\Description{An external ready signal permits a reader to resolve the new offset. The reader ends access and acknowledges before deletion.}
 \label{figure:lifetime}
 \end{figure*}
 
-\subsection{Removing a name before releasing its bytes}
+\subsection{Where the lifetime is enforced}
+\label{section:lifetime}
 
-Figure~\ref{figure:lifetime} shows why a writer needs somewhere to record the old offset before removing a binding. A full retirement queue must stop an ordinary deletion while the original binding is still reachable. Each 16-byte queue entry holds an offset, a recovery epoch, and a word combining state with a writer claim. A producer reserves an entry, changes the binding, and marks the entry committed. Cancellation leaves an empty position for the consumer to skip. The order is significant even with just one writer.
+Consider a monitor that successfully resolves offset 472, pauses, and later reads from that offset. A worker could have deleted the key and reused 472 for a different path in the meantime. Rechecking the key after the read cannot undo the access. Even seeing 472 again would not identify the same allocation. Clients must exclude a conflicting update \emph{before} lookup and keep that exclusion until the final access, including a copy or an asynchronous operation. A runtime can use exclusive ownership of a frame or a shared lock spanning that interval. For a subtree the rule covers every affected descendant.
 
-A handle registers in one of 64 shared slots. The intended grace period ends when all relevant live readers are quiescent or have acknowledged a later epoch. A Linux maintenance thread can run when outstanding retired capacity reaches 64~MiB. An elected reclaimer advances the epoch and waits up to 200~ms for acknowledgments. A timeout abandons the round. The consumer releases eligible entries in queue order, stopping at a live reservation or a sufficiently recent retirement. On Linux, the engine can punch holes in full interior pages of retired allocations of at least 64~KiB before returning their slots to the allocator.
+Figure~\ref{figure:lifetime} shows an alternative with two messages. An application may resolve several values within one protected interval. Starting another lookup neither frees nor protects the preceding value. The store keeps no per-reader list of offsets. A writer can reuse a released location before another connection makes its next call.
 
-\paragraph{A gap in reader accounting.}
-The intended rule lets a reader use an offset until its next storage operation. The implementation records progress per handle. Two independent users of one handle can acknowledge each other's progress. Even with one foreground user, a maintenance thread elected through that handle writes an acknowledgment for its own slot in \sourcepath{recovery_round}. The foreground user may still be reading. Also, a newly registered handle starts quiescent. Resolution marks it active, while the reallocation entry point only advances acknowledgment for an already active slot.
+\subsection{Limits of optimistic traversal}
 
-These are possible schedules inferred from the source. The tests in Section~\ref{section:evaluation} do not establish that each schedule occurs. The conservative client discipline above avoids depending on an unproved lifetime guarantee. A stronger protocol would account separately for every independent borrower and forbid a background worker from acknowledging on its behalf.
+Index traversal has a separate safety requirement. Before following a node number the reader checks that the minimum node fits in its local mapping. Before traversing a child array it also checks the size of the observed node type. Promotion publishes a forwarding word and then a release store of the moved type. A reader loads that type with acquire ordering and checks the target against its own mapped length. A changed epoch forces another attempt, including another mapping check.
+
+These checks address bounds and detect interference. They do not by themselves make concurrent C accesses to ordinary prefix bytes or child arrays race-free. A split can move prefix bytes while a traversal compares them. Our supported execution model therefore uses external exclusion between index mutation and traversal when such accesses can overlap. The experiments with forced overlap probe specific implementation paths. We do not claim a general proof for concurrent structural mutation.
+
+\paragraph{A sufficient rule using public operations.}
+Clients can share a single reader--writer lock per store outside KVSpace. Take it in shared mode before acquiring an anchor, resolving a path or listing children. Keep it through the last byte read and across the size and copy calls of a listing that must be consistent. Take it exclusively before any creation, resize, copy, in-place write or removal. Release it after the last payload write. A process inserting \texttt{/abcY} can split the prefix traversed by a reader of \texttt{/abcX}, so distinct full keys alone do not justify separate locks. An anchor can survive unlocking. A subsequent use must again follow the rule. Alternating exclusive phases, as in the exchange in Section~\ref{section:pressure}, also satisfy it without a separate lock operation.

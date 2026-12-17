@@ -1,13 +1,13 @@
 \section{Evaluation}
 \label{section:evaluation}
 
-We ask how much work a directory anchor saves, which observations survive a move, and how many small deletions the queue can absorb. We report observable outcomes separately from the cost model. The experiments exercise the library on one machine. They provide no distributed throughput or power-loss results.
+We ask when a cached prefix saves work, how the current binding changes during growth, and how much work the store and its clients perform when removing values. The measurements below describe one machine and one implementation.
 
-\subsection{Build and platform}
+\subsection{Implementation and platform}
 
-We based the prototype on KVSpace commit \texttt{9e16c6a}~\cite{kvspace}. We compiled Nested Slot Boxes at commit \texttt{c919b08} with \texttt{blockmalloc} 0.2.0~\cite{nested}. We replaced the index allocator with the cursor in Section~\ref{section:index} and used a fixed Head and Body as in Section~\ref{section:allocation}. The public C interface, directory operations, and retirement policy are shared with the base implementation.
+We modified KVSpace revision \texttt{facc19c}~\cite{kvspace}. Both the test implementation and the queue baseline use a 112-byte index unit, a fixed value region, and identical headers from Nested Slot Boxes 0.2.1 and \texttt{blockmalloc} 0.2.1~\cite{nested}. The public interface retains the same 17 exported symbols. The modified shared layout requires a fresh store. We used Apple Clang 21 with \texttt{-O3} on an Apple M4 with 16~GiB of memory, macOS 26.3 and 16~KiB pages. All 12 regression targets passed. We used a production build for the directory sweep, movement trace, and repeated empty records. Capacity tests and update comparisons used a build with the hook for selecting smaller stores.
 
-We used Apple Clang 21 in CMake Release mode (\texttt{-O3}) on an Apple M4 with 16~GiB of memory, macOS 26.3, and 16~KiB pages. Lookup, movement, and queue experiments used the shared library with test hooks disabled. A separate build enabled test hooks for smaller stores and the regression suite. All eleven CTest targets passed, including the cross-process anchor, split mapping, value layout, and storage boundary tests. We updated the file names in the tests and checked alignment in place of an assumption that the first offset must be positive.
+For the small stores we compiled with \sourcepath{RECOVERY_TEST_HOOKS} and selected the Body size before connection. Timing used a monotonic clock and checked operation results. The system scheduler selected cores. We did not pin participants or record core migrations. Repeated batches within a process share cache and scheduling history. We report medians and descriptive spread without treating these batches as independent samples.
 
 \subsection{How much of a path can be reused?}
 \label{section:lookup}
@@ -31,15 +31,15 @@ For each directory length we ran two independent trials. Each trial used a fresh
 \toprule
 $d$ (bytes) & Root & Relative & Acquire & Calls \\
 \midrule
-3   & 18.4  & 12.9 & 14.5  & 3 \\
-32  & 45.0  & 11.2 & 41.9  & 2 \\
-128 & 155.5 & 11.2 & 150.4 & 2 \\
-512 & 534.8 & 11.5 & 530.3 & 2 \\
+3   & 11.9  & 9.9  & 9.7   & 5 \\
+32  & 39.1  & 10.0 & 36.7  & 2 \\
+128 & 151.9 & 10.1 & 148.3 & 2 \\
+512 & 535.8 & 9.8  & 532.2 & 2 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-Root resolution and acquisition both process the directory prefix. Relative lookup checks the same one-byte suffix at every length. At $d=128$, the middle half of the batch means spanned 153.8--157.4~ns for root resolution and 10.9--11.3~ns for relative resolution. At $d=3$ the absolute difference between the medians fell to 5.5~ns (Table~\ref{table:lookup}).
+Root resolution and acquisition both process the directory prefix. Relative lookup checks the same one-byte suffix at every length. At $d=128$, the middle half of the batch means spanned 150.7--152.4~ns for root resolution and 10.0--10.2~ns for relative resolution. At $d=3$ the absolute difference between the medians fell to 2.0~ns (Table~\ref{table:lookup}).
 
 Let $T_f$, $T_s$, and $T_a$ be the costs of full lookup, suffix lookup, and anchor acquisition. For $T_f>T_s$, using one anchor for $n$ lookups costs less in the additive model when
 \begin{equation}
@@ -47,7 +47,10 @@ Let $T_f$, $T_s$, and $T_a$ be the costs of full lookup, suffix lookup, and anch
 T_a+nT_s<nT_f \quad\Longleftrightarrow\quad
 n>\frac{T_a}{T_f-T_s}.
 \end{equation}
-For $d=128$ the model predicts a cost of about 162~ns for a fresh anchor plus one lookup, compared with 155.5~ns from the root. Reuse for a second lookup reverses the comparison. These are estimates from separately timed operations. The test repeatedly visits one cached path and includes full-key validation in the root case. A larger working set, prefix invalidation, contention, or a longer suffix could change the result.
+For $d=128$ the model predicts a cost of about 158~ns for a fresh anchor plus one lookup, compared with 151.9~ns from the root. Reuse for a second lookup reverses the comparison. These are estimates from separately timed operations. The test repeatedly visits one cached path and includes full-key validation in the root case. A larger working set, prefix invalidation, contention, or a longer suffix could change the result.
+
+\paragraph{Which part was present before?}
+We also ran the 128-byte case on the ported queue implementation and the current one, alternating order over four fresh trials each. Across 72 batch means per mode, full lookup took 152.8 and 151.8~ns respectively. Relative lookup took 10.3 and 9.7~ns. Both also reproduced the promotion and replacement offsets in Table~\ref{table:trace}. Most of the advantage of caching a prefix was already present in the base system.
 
 \subsection{What survives movement?}
 \label{section:trace}
@@ -73,58 +76,163 @@ Delete \texttt{step} & 680 & Missing \\
 
 Four siblings made five children, forcing the smallest node to grow. The new directory offset was $680=8+112\cdot6$. The original anchor still resolved \texttt{step} at 472. With no attributes the initial record occupied $16+8=24$ bytes. A nine-byte body required 25 bytes and thus a new 32-byte allocation. The old anchor now resolved to 344, where all nine bytes were zero. The previous eight bytes had survived shrinking and regrowing in place, but the replacement did not copy them. Deletion removed the binding (Table~\ref{table:trace}). These offsets describe one allocation history. Other placements can satisfy the same contract.
 
-Two tests exercised cross-process access. In the split mapping test, inserting 16,000 keys of 600 bytes each grew the main file from 67,111,048 to 134,219,912 bytes. A second process that opened the store before the growth could read the first and last keys and write a new one. Only the index mapping grew. In the cross-process anchor test, a child used an anchor acquired before a node promotion to resolve \texttt{c} under \texttt{/mv/}.
+Two tests exercised cross-process access. In the split mapping test, inserting 16,000 keys of 600 bytes each doubled the index slab from 64 to 128~MiB. A second process that opened the store before the growth could read the first and last keys and write a new one. Only the index mapping grew. In the cross-process anchor test, a child used an anchor acquired before a node promotion to resolve \texttt{c} under \texttt{/mv/}.
 
-\subsection{When can the allocator reuse a slot?}
+We separately acquired an anchor on \texttt{/abcX/} and compared absolute and relative resolution of the directory and \texttt{item} at five points. Initially their offsets were 496 and 472. Inserting \texttt{/abcY/} split the compressed prefix and preserved both answers. A single-key removal of the nonempty directory failed. Subtree deletion made both lookups miss. Recreating only the child made its offset 31,744 while the directory still missed. Recreating the directory restored a record at 496. The original anchor and absolute paths agreed on all ten results, including the new child.
 
-With the smallest Body of 512 bytes, a 504-byte record fit. A request for 505 bytes failed and preserved the binding. To study reuse we then created a 32~KiB Body using the test hook. The root then has 64 slots of 512 bytes. An eight-byte value at \texttt{/step} occupied 24 bytes in a child box at offset 488. We filled the other 63 root slots with records of 496 payload bytes and 16 header bytes each.
+The preceding traces stage updates and lookups separately. In a diagnostic outside the supported exclusion rule, a child paused just after checking its mapping and before following an anchor. The writer advanced the test allocation cursor to the end of the initial slab and added a fifth child. The promotion target now lay outside the reader's mapping. Instrumentation observed a failed local bounds check. The reader retried, extended its mapping and returned the original child's offset. This test forces one ordering of promotion and remapping. It does not exercise every concurrent split.
 
-We asked for 497 payload bytes at \texttt{/step}. The extra byte required two adjacent root slots by Equation~\eqref{equation:capacity}. Allocation failed. The original binding and its eight bytes remained intact. We deleted the records at offsets 32,256 and 31,744 and tried again. The same request still failed because the two slots were retired. Closing the sole handle drained the queue on macOS. After reopening, we verified the original bytes and repeated the request. It succeeded at 31,744, the start of the released pair.
+\subsection{How much index space survives deletion?}
 
-In all three attempts the size of the Body and the requested length were identical. Deletion made the two keys disappear. Reclamation made their slots available.
+We performed 100,000 create--delete pairs with one eight-byte payload at a time. In the first phase we cycled through 32 zero-padded eight-digit names below \texttt{/x/}. In the next we used successive numbers under \texttt{/y/}. The phases shared one store and had disjoint prefixes. We subtracted the cursor position at the start of each phase from its final position. Cycling used 40 additional units (4,480 bytes), while distinct names used 122,223 units (13,688,976 bytes). Both phases ended with no live keys. These counts measure logical index allocation, excluding the initial slab reservation, physical residency and allocator metadata. Retaining anchors can be expensive even when value memory is fully reusable.
 
-\subsection{When a byte threshold misses a full queue}
+\paragraph{The cost of dead branches.}
+We first created and removed $H$ distinct names, each with an \texttt{h} and eight decimal digits, either below \texttt{/x/} or below \texttt{/y/}. Then we repeatedly populated \texttt{/x/} with the same 32 names beginning with \texttt{a}, listed them into a preallocated 320-byte buffer, and deleted the subtree. We checked both the count and the returned byte length. The listing includes the copy and excludes sorting. The deletion excludes creation. Each of twelve fresh stores per condition contributed one mean over 16 timed batches after two warmups. We rotated the history sizes and alternated the two locations.
+
+\begin{table}[t]
+\caption{Median microseconds per call in order of increasing deleted name count $H$. Local history shares the target prefix. External history lies under the other prefix. The last column counts nodes visited by local deletion in a separate instrumented run. External deletion visited 37 nodes in every case.}
+\label{table:history}
+\centering\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{List} & \multicolumn{2}{c}{Delete} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$H$ & External & Local & External & Local & Nodes \\
+\midrule
+0 & 1.15 & 1.11 & 0.78 & 0.77 & 37 \\
+1,000 & 1.12 & 11.26 & 0.77 & 5.47 & 1,149 \\
+10,000 & 1.12 & 105.31 & 0.77 & 53.64 & 11,149 \\
+100,000 & 1.13 & 1,076.49 & 0.77 & 641.01 & 111,149 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The two zero-history columns are independent runs of the same workload. At $H=100{,}000$, moving the history across the prefix boundary changes the number of nodes reached by the subtree walk by three orders of magnitude (Table~\ref{table:history}). A cleared terminal still has children to inspect. A single traversal saves root searches, but its cost depends on the historical subtree, even when the result is small. The delete call holds the writer lock during this traversal. These timings do not isolate lock hold time or other clients' waits.
+
+\paragraph{If the runtime already knows every name.}
+We repeated the local-history workload with two ways of removing the same 32 records. Both ran without other clients. One called subtree deletion. The other issued 32 single-key frees from a precomputed array, each taking the internal lock. Neither needed to discover names during the timed interval. The test used a prefix without an independent directory binding and no other live descendants. The two methods therefore removed the same records. A list that omits even one live descendant would break this equivalence.
+
+\begin{table}[t]
+\centering\small
+\caption{Deletion alone in microseconds for 32 known live names, by increasing local history. Each entry is the median of twelve store means. Name tracking costs are excluded.}
+\label{table:known}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrr@{}}
+\toprule
+Old names & One traversal & 32 individual frees \\
+\midrule
+0 & 0.77 & 1.40 \\
+64 & 1.13 & 1.48 \\
+256 & 2.01 & 1.46 \\
+1,024 & 5.63 & 1.45 \\
+10,000 & 52.11 & 1.52 \\
+100,000 & 642.82 & 2.10 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+At 64 past names a traversal was faster, whereas at 256 individual frees were faster (Table~\ref{table:known}). These observations bracket a change in ordering for this workload. They do not specify a switching threshold for other name distributions or frame sizes.
+
+\paragraph{A monitor of an unrelated value.}
+We gave all three processes an independently opened descriptor on one application lock file. Two monitors each made 4,096 shared \sourcepath{flock} acquisitions, resolving and checking a fixed byte at \texttt{/monitor/value} before each unlock. One writer took the exclusive lock for each of 512 batches of 32 creations and one subtree deletion. All three started at a common barrier. We alternated local and external histories of 10,000 removed keys over twelve runs per condition.
+
+Moving the history from the neighboring directory to the target increased median time to finish all three loops from 6.57 to 32.78~ms and aggregate processor time from 10.96 to 37.12~ms. For each run we pooled the 8,192 monitor samples. The medians of the per-run 99th percentiles fell from 1.15 to 0.75~$\mu$s for lock acquisition and from 2.10 to 1.33~$\mu$s for the entire read. Yet the median of the largest read time in each run rose from 0.97 to 28.97~ms. A closed loop cannot issue more requests while blocked. A few long waits can thus dominate a run without appearing in its 99th percentile. These maxima depend on scheduling and do not imply a fixed bound on waiting.
+
+\subsection{When is a slot available again?}
 \label{section:pressure}
 
-In a fresh store we created 32 distinct keys with zero-length bodies and attributes. The first record began at 496 and the last at zero. Resolving the last returned success and offset zero. Deletion changed its lookup result to missing. These observations exercise the presence bit in Equation~\eqref{equation:binding} and give a minimal 16-byte record for the next experiment.
+We constrained the Body to 512 bytes. An empty directory record used 16 bytes. Its child used the remaining 496 bytes at offset zero. A second connection resolved the child using an anchor and finished accessing it. The writer deleted the subtree, created another 16-byte record and allocated a new 496-byte record at zero before the second connection made another call. The old anchor then reported the child missing. Another creation attempt failed in the full store and its key remained absent.
 
-Let the queue hold $Q=2^{21}$ entries and let the byte trigger be $H=64$~MiB. Suppose no entries have been drained, each is committed, and the average retired capacity is $\bar c$. A full queue contains $Q\bar c$ pending bytes. The average size needed to reach the trigger by that time is
-\begin{equation}
-\label{equation:pressure}
-\bar c \geq H/Q = 32\ \text{bytes}.
-\end{equation}
-At equality the trigger first fires at capacity for a uniform stream. Canceled reservations can consume queue positions without contributing bytes, making a byte-only trigger even less informative.
+In a separate phase, a 24-byte allocation left too little space for a 504-byte replacement. The failed request preserved the old binding. A 488-byte replacement fit. A new 24-byte record immediately occupied the original location. In the production configuration, $2^{22}$ consecutive create--delete pairs on an empty record completed without a close. A final lookup reported the key missing.
 
-\begin{figure}[t]
-\centering
-\resizebox{.98\columnwidth}{!}{
-\begin{tikzpicture}[x=1cm,y=1cm]
-\draw[link=ink] (0,0) -- (7.7,0);
-\draw[link=ink] (0,0) -- (0,4.15);
-\foreach \y/\amount in {1.1/32,2.2/64,3.3/96}{
-  \node[detail,left] at (0,\y) {\amount};
-  \draw[ink!15] (0,\y) -- (7,\y);
-}
-\draw[retirebrown,dashed,thick] (0,2.2) -- (7.43,2.2);
-\draw[ink,densely dotted] (7,0) -- (7,3.82);
-\draw[indexblue,thick] (0,0) -- (7,3.3);
-\draw[valuegreen,very thick] (0,0) -- (7,1.1);
-\fill[valuegreen] (7,1.1) circle (2.5pt);
-\fill[indexblue] (4.6667,2.2) circle (2pt);
-\node[detail,above right] at (0,3.65) {Pending capacity (MiB)};
-\node[detail,anchor=west,text=retirebrown] at (.12,2.5) {64 MiB trigger};
-\node[detail,text=indexblue,above,rotate=25] at (5.59,2.68) {48 bytes};
-\node[detail,text=valuegreen,above,rotate=9] at (4.6,.74) {16 bytes};
-\node[detail,below] at (0,0) {0};
-\node[detail,below] at (3.5,0) {Half};
-\node[detail,below] at (7,0) {Full};
-\node[detail,below] at (3.5,-.47) {Retirement queue occupancy};
-\end{tikzpicture}}
-\caption{Derived pending bytes without draining, for two uniform object sizes. The 48-byte stream crosses the threshold at about two thirds of capacity. The measured endpoint for 16-byte records is 32~MiB at a full queue.}
-\Description{Two straight lines relate queue occupancy to bytes. The slope for 48-byte objects is three times that for 16-byte objects. Only the former reaches 64 MiB before the queue fills.}
-\label{figure:pressure}
-\end{figure}
+\paragraph{Two processes coordinating reuse.}
+The writer kept the 16-byte directory and repeatedly created a 496-byte child, wrote an increasing 64-bit number and signaled readiness. A reader resolved the child through its anchor, checked the number and acknowledged completion. Only then did the writer delete the child. Both parties spun on a shared phase counter using release stores and acquire loads outside KVSpace. Across twelve fresh runs of 100,000 cycles, every lookup returned zero as its offset and the expected number as its payload. The median elapsed time per cycle was 216.6~ns, with a middle half of 212.6--219.0~ns. This measures the whole exchange, including allocation, zeroing, signaling, lookup, reading and freeing. It excludes process startup and consumes two busy participants.
 
-We repeatedly created and deleted the same empty value at \texttt{/k} without closing the handle. After 2,097,152 successful pairs the next creation succeeded, but deletion reported \texttt{KVSPACE\_BACKEND}. The key remained resolvable at its allocated offset. The diagnostic reported a head of zero, a tail of 2,097,152, and 33,554,432 pending bytes (Figure~\ref{figure:pressure}).
+\paragraph{The same exchange under both policies.}
+We increased the Body to 128~MiB to let the queue retain the entire run. Both implementations used the same handshake and verified the same sequence of 100,000 numbers, allowing the offset to vary. A control exchanged the number through a fixed shared word with the same signals. Each cycle now included two clock samples for the distribution of elapsed times. For each of the six possible orders we ran all three variants twice in fresh processes. Each entry in Table~\ref{table:exchange} is the median of twelve run statistics. We measured the 99th percentile within each run by nearest rank. Processor time sums both process clocks during the loop. The final column extends elapsed time through reader exit and writer close.
 
-This run measured exhaustion on macOS, where background draining is disabled. Equation~\eqref{equation:pressure} also identifies a problem for the Linux trigger if no other drain occurs. We did not run that experiment on Linux. A reclaimer could start on either high occupancy or high byte usage. If writers can reserve at most $\lambda$ entries per second and a round takes at most $\tau$ seconds, at least $\lceil\lambda\tau\rceil$ places must remain free at the start of a round to absorb those arrivals. If a reader can stall indefinitely, no finite margin guarantees progress. Writers must then wait or report failure.
+\begin{table}[t]
+\caption{Two-process exchange in nanoseconds per cycle, ordered by increasing mean elapsed time. The percentile column uses individual cycles. The other columns use whole runs divided by cycle count.}
+\label{table:exchange}
+\centering\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Variant & Mean & 99th & Processor & With close \\
+\midrule
+Shared word & 97 & 125 & 193 & 105 \\
+Immediate & 275 & 333 & 545 & 283 \\
+Queue & 383 & 2,084 & 762 & 506 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The immediate and queue runs completed about 3.63 and 2.61 million exchanges per second at their respective median times. The queue design on this platform retained $100{,}000\times496$ bytes of removed allocations until final close, in addition to the queue entries. Immediate release retained none between cycles. These are logical capacities, not resident memory measurements. The variants also differ in reader bookkeeping, allocator reuse and page access. A client that cannot coordinate the two phases cannot assume these results apply.
+
+\paragraph{What if the queue drains promptly?}
+In a separate experiment we modified the queue to invoke its drain procedure inside the writer after every $b$ acknowledged deletions. The handshake makes the drain safe for this workload because the reader has already finished. This comparison cannot be used to justify unconditional draining for independent readers. We used the same two clock samples per cycle as in Table~\ref{table:exchange} and rotated five variants across ten runs each, recording process resource counters as well as time. The foreground loop includes each complete batch drain. Writer close drains the remaining entries, including the final 672 when $b=1{,}024$. Table~\ref{table:drain} shows the medians. The peak pending capacity before a drain is $496b$ bytes for the periodic cases. The queue still reserves its entry array.
+
+\begin{table}[t]
+\caption{Drain sensitivity ordered by increasing batch size, bracketed by the two original implementations. Times are nanoseconds per exchange. Faults sum the two processes' minor and major faults during the timed loops.}
+\label{table:drain}
+\centering\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Release & Mean & 99th & With close & Faults \\
+\midrule
+Immediate & 266 & 333 & 276 & 52 \\
+Queue, 1 & 324 & 375 & 332 & 248 \\
+Queue, 64 & 328 & 2,042 & 338 & 250 \\
+Queue, 1,024 & 332 & 438 & 344 & 311 \\
+Queue, close & 375 & 2,063 & 508 & 6,608 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Draining on every deletion narrowed the gap to immediate release. It still paid for reservation, commitment and progress tracking. A drain every 64 cycles occurs in over one percent of cycles. A drain every 1,024 cycles occurs in less than one percent. A smaller 99th percentile for the latter can therefore coexist with a more expensive individual drain.
+
+\subsection{Which change saves work on deletion?}
+
+We built three libraries with identical allocator headers and placement. The queue baseline adapted the base revision to the same index units and allocator but kept a retirement entry per deletion and collected paths before searching again. The queue reserves an entry before removal and commits its offset and epoch afterward. Its $2^{21}$ entries each occupy 16 bytes. A lookup marks the connection active and subsequent calls acknowledge progress. The 64~MiB background trigger applies on Linux. On the test platform the final close drains the queue. The second build used immediate release with the current code except that subtree deletion collected the full names and searched from the root for each. The third used immediate release during the initial traversal. Comparing the last two isolates the traversal change. The queue comparison also changes reader accounting and the client contract.
+
+Each fresh 128~MiB store had one writer. We precomputed 32 names under \texttt{/vthread/7/[3]/}, populated them, performed 300,000 lookups each from the root and from an anchor, and deleted the subtree before timing updates. Each timed run allocated 65,536 records of 32 bytes, including eight payload and eight attribute bytes. A batch either created and freed one record or created 32 records and called \texttt{kvspaceDeltree} once. We ran each of the six permutations of library order twice per width and took medians of twelve elapsed times divided by batch count. Closing drained the old queue on macOS, where its background collector did not run.
+
+\begin{table}[t]
+\caption{Median nanoseconds per batch, ordered by increasing foreground time within each batch size. The final column includes close. The two immediate variants use the same single-key operation.}
+\label{table:updates}
+\centering\small
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rlrr@{}}
+\toprule
+Keys & Release and traversal & Foreground & With close \\
+\midrule
+1 & Immediate, direct & 176.7 & 187.3 \\
+1 & Immediate, repeated & 178.9 & 189.6 \\
+1 & Queue, repeated & 209.6 & 252.6 \\
+\midrule
+32 & Immediate, direct & 4,292 & 4,622 \\
+32 & Immediate, repeated & 6,029 & 6,402 \\
+32 & Queue, repeated & 8,196 & 9,434 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+For 32 keys the direct traversal reduced median foreground time by 28.8\% relative to repeated search with immediate release. The middle halves spanned 4,265--4,376 and 5,980--6,172~ns respectively (Table~\ref{table:updates}). The single-key control differed by 2.2~ns. These runs use previously visited names and include creation. They cannot predict latency with multiple writers, concurrent observers or a background collector on another platform.
+
+\paragraph{Separating traversal from release.}
+We also took the single-pass visitor and replaced its immediate free with a queue reservation, binding removal and queue commit at each terminal. This fourth variant retains the queue's reader tracking. In a separate run we rotated all four libraries through each position three times using the same 32-key workload. Table~\ref{table:factorial} reports medians across these twelve trials. Both queue builds checked that 2,098,192 bytes of capacity remained pending immediately before close, including the initial directory and 32 warmup records. All variants operated with exclusive application access. The queue still performs its internal accounting, whereas the immediate variants require clients to have ended all conflicting uses.
+
+\begin{table}[t]
+\centering\small
+\caption{Nanoseconds per 32-key creation and deletion batch, ordered by increasing foreground time. All four cells of the traversal and release comparison use the same allocator.}
+\label{table:factorial}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}llrr@{}}
+\toprule
+Release & Traversal & Foreground & With close \\
+\midrule
+Immediate & Direct & 4,296 & 4,600 \\
+Queue & Direct & 4,980 & 6,144 \\
+Immediate & Repeated & 6,129 & 6,442 \\
+Queue & Repeated & 8,339 & 9,561 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The direct visitor helped both policies. Under direct traversal the immediate build spent about 14\% less time in the foreground than the queue build. Their larger separation after close reflects work left for the queue to do. The exact magnitude is specific to this allocator, platform and access discipline.

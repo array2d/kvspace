@@ -1,6 +1,6 @@
 \section{Conclusion}
 \label{section:conclusion}
 
-A client choosing what to cache is choosing which changes it needs to observe. Keeping a path allows a fresh lookup of the current binding. Keeping an anchor saves a prefix traversal while still observing replacement of a child. Keeping a value offset avoids traversal altogether but requires a separate guarantee that the allocation stays live. The trace of \texttt{/agent/42/step} exercises all three choices.
+KVSpace keeps a directory searchable across node moves while giving a key and its value one logical lifetime. With immediate release, one traversal cut the time to create and delete 32 records by 28.8\%. After 100,000 distinct names had passed through the same directory, deletion alone took 641~$\mu$s. A runtime that already knows all live names can then save time by freeing them individually.
 
-Acquiring an anchor costs roughly a full traversal, so its benefit depends on reuse. In a fixed Body, a deleted key contributes no free capacity until its allocation is released. A queue of retired offsets can fill before a byte threshold prompts reclamation, so the number of outstanding records matters alongside their total size. The next design step is to tie acknowledgment to each active reader and to schedule reclamation against both limits.
+Retaining only directory endpoints and their required paths might preserve anchor semantics at lower cost. Regardless of index policy, immediate release requires clients to finish every access before removing a value, including accesses in other processes.

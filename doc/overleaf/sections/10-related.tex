@@ -2,7 +2,7 @@
 \label{section:related}
 
 \paragraph{Relative addresses.}
-Boost.Interprocess provides \sourcepath{offset_ptr} for objects mapped at different virtual addresses~\cite{boost}. It records a displacement relative to the pointer object. KVSpace measures a value displacement from a designated region base. That choice lets a client transmit the number independently of the address of the field holding it, provided that the recipient knows the store and the allocation stays live.
+Boost.Interprocess provides \sourcepath{offset_ptr} for objects mapped at different virtual addresses~\cite{boost}. It records a displacement relative to the pointer object. KVSpace measures a value displacement from a designated region base. That choice lets a client transmit the number independently of the address of the field holding it, provided the application keeps that exact allocation live through the receiver’s last access.
 
 \paragraph{Adaptive indexes.}
 Leis, Kemper, and Neumann adapt radix node sizes to local fan-out and compress common prefixes~\cite{art}. KVSpace uses the four node capacities and adds an externally reusable directory coordinate. It retains old nodes as forwarding locations. This shifts a cost from clients that cache common prefixes to a growing index that cannot recycle those locations freely.
@@ -10,5 +10,5 @@ Leis, Kemper, and Neumann adapt radix node sizes to local fan-out and compress c
 \paragraph{Direct views of mapped data.}
 The Lightning Memory-Mapped Database (LMDB) also returns views into mapped storage. Its public interface ties the validity of returned data to a subsequent update or the end of a transaction~\cite{lmdb}. KVSpace exposes a writable region and offsets. It gives clients control over payload access and places greater responsibility on them to coordinate that access. The relevant comparison is the lifetime of the view and who may modify it.
 
-\paragraph{Deferred reclamation.}
-Read-copy-update separates removal from reclamation by waiting for pre-existing readers to finish~\cite{rcu}. KVSpace faces the same requirement when a path stops selecting an allocation. Its queue stores offsets and epochs, and its registered handles report progress. The acknowledgment problem in Section~\ref{section:engine} illustrates why the unit that reports progress must correspond to the unit that can still dereference a value.
+\paragraph{Reclamation.}
+Read-copy-update lets readers finish before reuse~\cite{rcu}. Hazard pointers publish individual objects that may still be accessed~\cite{hazard}. Both address a problem that KVSpace delegates to its clients. The runtime must know when a value can be removed. This removes reader registration from lookup and lets a single writer recycle storage immediately. A monitor requiring independent reads across arbitrary deletions would need additional synchronization or a different interface.
