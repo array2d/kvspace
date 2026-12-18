@@ -115,6 +115,7 @@ struct RawHead {
     body_len: u64,
     attrs_len: u16,
     total: u64,
+    body_storage: u8,
     padding_zero: bool,
 }
 
@@ -124,11 +125,11 @@ fn raw_head(wire: &[u8]) -> Option<RawHead> {
     }
     let body_len = u64::from_le_bytes(wire[0..8].try_into().ok()?);
     let attrs_len = u16::from_le_bytes(wire[8..10].try_into().ok()?);
-    let padding_zero = wire[10..16].iter().all(|b| *b == 0);
+    let padding_zero = wire[11..16].iter().all(|b| *b == 0);
     let total = (KVSPACE_XVALUE_HEAD_LEN as u64)
         .checked_add(body_len)?
         .checked_add(attrs_len as u64)?;
-    Some(RawHead { body_len, attrs_len, total, padding_zero })
+    Some(RawHead { body_len, attrs_len, total, body_storage: wire[10], padding_zero })
 }
 
 fn raw_attrs(wire: &[u8]) -> Option<Vec<(u8, Vec<u8>)>> {
@@ -243,7 +244,7 @@ fn print_help() {
     println!("usage: kvspace <subcommand> [args]   (存储地址由 env KVSPACE 给出，形如 shm:///path)");
     println!();
     println!("存储子命令（只处理 key 与原始字节，不解释值的内容）:");
-    println!("  head <key>...           打印原始 head：bodylen/attrslen/total/padding");
+    println!("  head <key>...           打印原始 head：bodylen/attrslen/total/body_storage/padding");
     println!("  attr <key>...           逐条打印 attr 记录：tag/len/data(hex)");
     println!("  del <key>...            删除键");
     println!("  deltree <prefix>        删除整棵子树（含根）");
@@ -301,11 +302,12 @@ fn main() {
                 }
                 match raw_head(&v) {
                     Some(h) => println!(
-                        "{}\tbodylen={}\tattrslen={}\ttotal={}\tpadding={}",
+                        "{}\tbodylen={}\tattrslen={}\ttotal={}\tbody_storage={}\tpadding={}",
                         k,
                         h.body_len,
                         h.attrs_len,
                         h.total,
+                        h.body_storage,
                         if h.padding_zero { "zero" } else { "NONZERO" }
                     ),
                     None => println!("{}\t(short: {} bytes, < 16)", k, v.len()),
