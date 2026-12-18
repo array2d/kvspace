@@ -3,13 +3,9 @@
 #endif
 #include "kvspace_recovery.h"
 #include <errno.h>
-#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
-#if defined(__linux__)
-#include <linux/futex.h>
-#include <sys/syscall.h>
-#endif
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,20 +80,7 @@ static bool recovery_slot_alive(const recovery_slot_t *slot) {
         return true;
     return process_start_time == __atomic_load_n(&slot->start_time, __ATOMIC_ACQUIRE);
 }
-#if defined(__linux__)
-static void recovery_futex_wait(uint32_t *address, uint32_t value, int milliseconds) {
-    struct timespec time_specification = {(time_t)(milliseconds / 1000), (long)(milliseconds % 1000) * 1000000L};
-    syscall(SYS_futex, address, FUTEX_WAIT, value, &time_specification, NULL, 0);
-}
-static void recovery_futex_wake(uint32_t *address) {
-    syscall(SYS_futex, address, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
-}
-#else
-static void recovery_futex_wait(uint32_t *address, uint32_t value, int milliseconds) { (void)address; (void)value; usleep((useconds_t)milliseconds * 1000); }
-static void recovery_futex_wake(uint32_t *address) { (void)address; }
-#endif
-enum { WRITE_LOCK_FREE = 0, WRITE_LOCK_HELD = 1, WRITE_LOCK_CONTENDED = 2 };
-static uint32_t recovery_my_claim(kvspace_t *store) {
+uint32_t connection_claim(kvspace_t *store) {
     if (store->recovery_slot < 0 || recovery_fork_mismatch(store))
         return 0;
     return store->header->slots[store->recovery_slot].claim_id;
@@ -113,85 +96,24 @@ static bool recovery_claim_alive(kvspace_t *store, uint32_t claim) {
     }
     return false;
 }
-static void repair_odd_structure_epoch(kvspace_t *store) {
-    uint64_t epoch = __atomic_load_n(&store->header->structure_epoch, __ATOMIC_ACQUIRE);
-    if (epoch & 1ull)
-        (void)__atomic_compare_exchange_n(&store->header->structure_epoch, &epoch, epoch + 1ull,
-                                          false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
-void recovery_repair_dead_writer(kvspace_t *store) {
-    uint32_t current = __atomic_load_n(&store->header->write_lock, __ATOMIC_ACQUIRE);
-    if (current == WRITE_LOCK_FREE)
-        return;
-    uint32_t holder = WRITE_LOCK_CLAIM(current);
-    if (recovery_claim_alive(store, holder))
-        return;
-    if (store_write_lock(store) == 0)
-        store_write_unlock(store);
-}
-int store_write_lock(kvspace_t *store) {
-    uint32_t mine = recovery_my_claim(store);
-    if (!mine)
-        return -1;
-    pthread_mutex_lock(&store->local_write_lock);
-    uint32_t expected = WRITE_LOCK_FREE;
-    uint32_t held = WRITE_LOCK_MAKE(WRITE_LOCK_HELD, mine);
-    if (__atomic_compare_exchange_n(&store->header->write_lock, &expected, held, false,
-                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return 0;
-    uint32_t desired = held;
-    for (;;) {
-        for (int spin = 0; spin < 128; spin++) {
-            uint32_t current = __atomic_load_n(&store->header->write_lock, __ATOMIC_RELAXED);
-            if (current == WRITE_LOCK_FREE) {
-                expected = WRITE_LOCK_FREE;
-                if (__atomic_compare_exchange_n(&store->header->write_lock, &expected, desired,
-                                                false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                    return 0;
-            }
-            kvspace_cpu_relax();
-        }
-        desired = WRITE_LOCK_MAKE(WRITE_LOCK_CONTENDED, mine);
-        uint32_t current = __atomic_load_n(&store->header->write_lock, __ATOMIC_ACQUIRE);
-        if (current == WRITE_LOCK_FREE) {
-            if (__atomic_compare_exchange_n(&store->header->write_lock, &current, desired,
-                                            false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                return 0;
-            continue;
-        }
-        uint32_t holder = WRITE_LOCK_CLAIM(current);
-        if (holder == mine) {
-            pthread_mutex_unlock(&store->local_write_lock);
-            return -1;
-        }
-        if (!recovery_claim_alive(store, holder)) {
-            if (__atomic_compare_exchange_n(&store->header->write_lock, &current, desired,
-                                            false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                repair_odd_structure_epoch(store);
-                return 0;
-            }
-            continue;
-        }
-        if (WRITE_LOCK_STATE(current) == WRITE_LOCK_HELD) {
-            uint32_t marked = WRITE_LOCK_MAKE(WRITE_LOCK_CONTENDED, holder);
-            if (!__atomic_compare_exchange_n(&store->header->write_lock, &current, marked,
-                                             false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                continue;
-            current = marked;
-        }
-        recovery_futex_wait(&store->header->write_lock, current, 2);
+void wait_for_owner(kvspace_t *store, uint32_t *owner) {
+    for (unsigned attempt = 0; attempt < 256; attempt++) {
+        if (!__atomic_load_n(owner, __ATOMIC_ACQUIRE))
+            return;
+        kvspace_cpu_relax();
     }
-}
-void store_write_unlock(kvspace_t *store) {
-    uint32_t previous = __atomic_exchange_n(&store->header->write_lock, WRITE_LOCK_FREE,
-                                            __ATOMIC_RELEASE);
-    if (WRITE_LOCK_STATE(previous) == WRITE_LOCK_CONTENDED)
-        recovery_futex_wake(&store->header->write_lock);
-    pthread_mutex_unlock(&store->local_write_lock);
+    uint32_t holder = __atomic_load_n(owner, __ATOMIC_ACQUIRE);
+    if (!holder)
+        return;
+    if (holder != connection_claim(store) && !recovery_claim_alive(store, holder)) {
+        __atomic_compare_exchange_n(owner, &holder, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        return;
+    }
+    sched_yield();
 }
 int recovery_register_claim(kvspace_t *store) {
     kvspace_header_t *header = store->header;
-    if (header->claim_sequence >= MAXIMUM_WRITE_CLAIM)
+    if (header->claim_sequence == UINT32_MAX)
         return -3;
     for (int index = 0; index < RECOVERY_SLOT_COUNT; index++) {
         recovery_slot_t *slot = &header->slots[index];

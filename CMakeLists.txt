@@ -89,6 +89,9 @@ if(BUILD_TESTING)
         add_test(NAME shm_${shm_name} COMMAND shm_${shm_name})
     endforeach()
 
+    target_link_libraries(shm_anchor_write PRIVATE Threads::Threads)
+    set_tests_properties(shm_anchor_write PROPERTIES TIMEOUT 45)
+
     add_executable(test_export_surface tests/test_export_surface.c)
     target_include_directories(test_export_surface PRIVATE include)
     target_link_libraries(test_export_surface PRIVATE kvspace)

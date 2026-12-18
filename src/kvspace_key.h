@@ -11,10 +11,11 @@ enum { ADAPTIVE_RADIX_TREE_N4 = 0,
        ADAPTIVE_RADIX_TREE_N256 = 3,
        ADAPTIVE_RADIX_TREE_MOVED = 255 };
 typedef struct {
-    uint8_t type, prefix[ADAPTIVE_RADIX_TREE_PREFIX_MAX], prefix_len;
+    uint8_t type, prefix[ADAPTIVE_RADIX_TREE_PREFIX_MAX];
     uint16_t count;
-    uint16_t padding;
+    uint16_t path_depth;
     uint64_t value;
+    uint32_t owner, position;
 } adaptive_radix_tree_header_t;
 #define ADAPTIVE_RADIX_TREE_VALUE_HAS(value) ((int)((value) & 1u))
 #define ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value) ((uint64_t)((value) >> 1))
@@ -47,16 +48,30 @@ typedef struct {
 _Static_assert(sizeof(adaptive_radix_tree_node4_t) <= ADAPTIVE_RADIX_TREE_BLOCK_SIZE && sizeof(adaptive_radix_tree_node16_t) <= ADAPTIVE_RADIX_TREE_BLOCK_SIZE,
                "N4/N16 must fit one ART block");
 typedef struct {
-    char **keys;
+    kvspace_t *store;
+    uint32_t claim;
+    uint32_t *blocked;
+    size_t count, capacity;
+    adaptive_radix_tree_header_t **held;
+    adaptive_radix_tree_header_t *local[4];
+} index_locks_t;
+typedef struct {
+    char *name;
+    uint64_t source_offset;
+    adaptive_radix_tree_header_t *destination;
+} copy_entry_t;
+typedef struct {
+    copy_entry_t *entries;
     int32_t count;
     int32_t capacity;
 } keyscan_t;
 
-void structure_seq_begin(kvspace_t *store);
-void structure_seq_end(kvspace_t *store);
-uint64_t structure_seq_read_begin(kvspace_t *store);
-bool structure_seq_read_retry(const kvspace_t *store, uint64_t before);
-
+#ifdef RECOVERY_TEST_HOOKS
+extern void (*index_operation_probe)(const char *key);
+#endif
+void initialize_index(kvspace_t *store);
+void begin_index_operation(index_locks_t *locks, kvspace_t *store);
+bool end_index_operation(index_locks_t *locks);
 enum separator_kind separator_at(const char *text, size_t index, size_t length);
 enum separator_kind ending_separator(const char *text, size_t length);
 int separator_length(enum separator_kind kind);
@@ -68,14 +83,16 @@ void keyscan_free(keyscan_t *scan);
 typedef struct {
     adaptive_radix_tree_header_t *node;
     adaptive_radix_tree_header_t *branch;
-    int32_t *incoming;
+    int32_t parent;
     int depth;
     int shared;
 } key_location_t;
 int validated_key_length(const char *key, const kvspace_anchor_t *anchor);
-int locate_key(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor,
+int locate_key(index_locks_t *locks, const char *key, int length, const kvspace_anchor_t *anchor,
                key_location_t *location);
-int bind_key(kvspace_t *store, const key_location_t *location, const char *key, int length, uint64_t offset);
+int bind_key(index_locks_t *locks, const key_location_t *location, const char *key, int length, uint64_t value);
+adaptive_radix_tree_header_t *current_node(kvspace_t *store, adaptive_radix_tree_header_t *node);
+int lock_descendants(index_locks_t *locks, adaptive_radix_tree_header_t *node);
 int storage_has_children(kvspace_t *store, const adaptive_radix_tree_header_t *directory);
 int storage_is_index_key(const char *key);
 int32_t adaptive_radix_tree_id_of(kvspace_t *store, const void *pointer);
@@ -85,9 +102,8 @@ typedef struct {
     keyscan_t *names;
     bool changed;
 } subtree_visit_t;
-int visit_subtree_locked(kvspace_t *store, subtree_visit_t *visit);
+int visit_subtree_locked(index_locks_t *locks, subtree_visit_t *visit);
 void unbind_node_locked(kvspace_t *store, adaptive_radix_tree_header_t *node);
-int resolve_root_locked(kvspace_t *store, const char *key, uint64_t *out_offset);
 int resolve_anchor(kvspace_t *store, const char *key, const kvspace_anchor_t *anchor, uint64_t *out_offset);
 int anchor_of_key(kvspace_t *store, const char *directory_key, kvspace_anchor_t *out_anchor);
 int listlen_key(kvspace_t *store, const char *key, int64_t *out_count, uint32_t *out_max_name_length);

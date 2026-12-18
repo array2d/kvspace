@@ -9,9 +9,9 @@
 #include <stdint.h>
 #include <string.h>
 typedef struct kvspace kvspace_t;
-#define KVSPACE_MAGIC "kvspace-values"
+#define KVSPACE_MAGIC "kvspace-nodes"
 #define ADAPTIVE_RADIX_TREE_PREFIX_MAX 10
-#define ADAPTIVE_RADIX_TREE_BLOCK_SIZE 104
+#define ADAPTIVE_RADIX_TREE_BLOCK_SIZE 112
 #define ADAPTIVE_RADIX_TREE_SLAB_INITIAL (64UL * 1024 * 1024)
 #define ADAPTIVE_RADIX_TREE_RESERVE (1ULL << 36)
 #define VALUE_REGION_SIZE (1ULL << 39)
@@ -22,17 +22,12 @@ typedef struct {
     uint32_t claim_id;
     uint64_t start_time;
 } recovery_slot_t;
-#define MAXIMUM_WRITE_CLAIM ((1u << 30) - 1u)
-#define WRITE_LOCK_STATE(metadata) ((uint32_t)((metadata) & 3u))
-#define WRITE_LOCK_CLAIM(metadata) ((uint32_t)((metadata) >> 2))
-#define WRITE_LOCK_MAKE(state,claim_id) ((((uint32_t)(claim_id)) << 2) | (uint32_t)(state))
 typedef struct {
     char magic[sizeof(KVSPACE_MAGIC)];
     uint64_t adaptive_radix_tree_slab_size, allocator_head_size, value_region_size;
     uint64_t index_units_used;
     int32_t adaptive_radix_tree_root;
-    uint32_t write_lock;
-    uint64_t structure_epoch;
+    uint32_t growth_owner;
     uint64_t list_generation;
     uint32_t claim_sequence;
     recovery_slot_t slots[RECOVERY_SLOT_COUNT];
@@ -54,9 +49,7 @@ struct kvspace {
     int recovery_slot;
     uint32_t process_id;
     uint32_t fork_generation;
-    pthread_mutex_t local_write_lock;
     pthread_mutex_t map_lock;
-    uint32_t locks_initialized;
     uint8_t *adaptive_radix_tree_data;
 };
 static inline void kvspace_cpu_relax(void) {

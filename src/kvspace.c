@@ -21,20 +21,19 @@
 #include <sys/stat.h>
 #include <unistd.h>
 static size_t kvspace_data_size = VALUE_REGION_SIZE;
-static uint8_t *storage_data_base(kvspace_t *store);
-static int realloc_key_locked(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor,
-                              uint64_t body_length,
-                              uint64_t attribute_length, uint64_t *out_offset);
 static inline void list_generation_bump(kvspace_t *store) {
     __atomic_add_fetch(&store->header->list_generation, 1ull, __ATOMIC_RELEASE);
 }
 int region_map(shared_memory_region_t *region, size_t size) {
     if (size > region->reserve)
         return -1;
-    if (size <= __atomic_load_n(&region->mapped, __ATOMIC_ACQUIRE))
+    size_t mapped = __atomic_load_n(&region->mapped, __ATOMIC_ACQUIRE);
+    if (size <= mapped)
         return 0;
-    if (mmap(region->base, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
-             region->file_descriptor, 0) == MAP_FAILED)
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t start = (mapped + page - 1) & ~(page - 1);
+    if (size > start && mmap(region->base + start, size - start, PROT_READ | PROT_WRITE,
+                             MAP_SHARED | MAP_FIXED, region->file_descriptor, (off_t)start) == MAP_FAILED)
         return -1;
     __atomic_store_n(&region->mapped, size, __ATOMIC_RELEASE);
     return 0;
@@ -92,16 +91,10 @@ static kvspace_t *open_shared_memory_store(const char *path, size_t data_size) {
     kvspace_t *store = calloc(1, sizeof(*store));
     if (!store)
         return NULL;
-    if (pthread_mutex_init(&store->local_write_lock, NULL) != 0) {
-        free(store);
-        return NULL;
-    }
     if (pthread_mutex_init(&store->map_lock, NULL) != 0) {
-        pthread_mutex_destroy(&store->local_write_lock);
         free(store);
         return NULL;
     }
-    store->locks_initialized = 1;
     store->recovery_slot = -1;
     store->region_adaptive_radix_tree.file_descriptor = store->region_header.file_descriptor = store->region_data.file_descriptor = -1;
     bool created = false;
@@ -149,7 +142,7 @@ static kvspace_t *open_shared_memory_store(const char *path, size_t data_size) {
         store->header->adaptive_radix_tree_slab_size = adaptive_radix_tree_slab;
         store->header->allocator_head_size = allocator_head_size;
         store->header->value_region_size = data_size;
-        store->header->adaptive_radix_tree_root = -1;
+        initialize_index(store);
         if (nestedslotboxmalloc_initialize(store->region_header.base, allocator_head_size, data_size,
                                            NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) != 0) {
             errno = EIO;
@@ -166,7 +159,7 @@ static kvspace_t *open_shared_memory_store(const char *path, size_t data_size) {
         goto fail;
     }
     if (store->recovery_slot == -3) {
-        fprintf(stderr, "kvspace: claim_id exhausted (2^30 opens): "
+        fprintf(stderr, "kvspace: claim_id exhausted: "
                         "rebuild the store\n");
         errno = EOVERFLOW;
         goto fail;
@@ -186,10 +179,7 @@ fail:
         region_close(&store->region_adaptive_radix_tree);
         region_close(&store->region_header);
         region_close(&store->region_data);
-        if (store->locks_initialized) {
-            pthread_mutex_destroy(&store->map_lock);
-            pthread_mutex_destroy(&store->local_write_lock);
-        }
+        pthread_mutex_destroy(&store->map_lock);
         free(store);
         if (created) {
             unlink(path);
@@ -205,164 +195,28 @@ static void close_shared_memory_store(kvspace_t *store) {
     region_close(&store->region_adaptive_radix_tree);
     region_close(&store->region_header);
     region_close(&store->region_data);
-    if (store->locks_initialized) {
-        pthread_mutex_destroy(&store->map_lock);
-        pthread_mutex_destroy(&store->local_write_lock);
-    }
+    pthread_mutex_destroy(&store->map_lock);
     free(store);
 }
-static int delete_tree_locked(kvspace_t *store, const char *prefix) {
-    if (store_sync(store) != 0)
-        return KVSPACE_BACKEND;
+static int delete_tree_locked(index_locks_t *locks, const char *prefix) {
     subtree_visit_t visit = {.base = prefix, .length = subtree_base_length(prefix, strlen(prefix))};
-    structure_seq_begin(store);
-    int result = visit_subtree_locked(store, &visit);
+    int status = visit_subtree_locked(locks, &visit);
     if (visit.changed)
-        list_generation_bump(store);
-    structure_seq_end(store);
-    return result == 0 ? KVSPACE_OK : KVSPACE_BACKEND;
-}
-static int read_wire_locked(kvspace_t *store, const char *key, const uint8_t **out,
-                            uint64_t *out_length) {
-    uint64_t offset = 0;
-    int status = resolve_root_locked(store, key, &offset);
-    if (status != KVSPACE_OK)
-        return status;
-    uint8_t *base = storage_data_base(store);
-    if (!base)
-        return KVSPACE_BACKEND;
-    const uint8_t *wire = base + offset;
-    const kvspaceXvalueHead *head = (const kvspaceXvalueHead *)(const void *)wire;
-    uint64_t total = kvspaceXvalueHeadTotalLen(head);
-    if (total < KVSPACE_XVALUE_HEAD_LEN)
-        return KVSPACE_BACKEND;
-    *out = wire;
-    *out_length = total;
-    return KVSPACE_OK;
-}
-static int write_wire_locked(kvspace_t *store, const char *key, const uint8_t *wire,
-                             uint64_t length) {
-    if (length < KVSPACE_XVALUE_HEAD_LEN)
-        return KVSPACE_INVALID;
-    const kvspaceXvalueHead *head = (const kvspaceXvalueHead *)(const void *)wire;
-    uint64_t body = kvspaceXvalueHeadLen(head);
-    uint64_t attributes = kvspaceXvalueHeadAttrsLen(head);
-    if (KVSPACE_XVALUE_HEAD_LEN + body + attributes != length)
-        return KVSPACE_INVALID;
-    uint64_t offset = 0;
-    int status = realloc_key_locked(store, key, (int)strlen(key), NULL, body, attributes, &offset);
-    if (status != KVSPACE_OK)
-        return status;
-    uint8_t *base = storage_data_base(store);
-    if (!base)
-        return KVSPACE_BACKEND;
-    uint8_t *destination = base + offset;
-    memcpy(destination + KVSPACE_XVALUE_HEAD_LEN, wire + KVSPACE_XVALUE_HEAD_LEN, (size_t)body);
-    if (attributes)
-        memcpy(destination + KVSPACE_XVALUE_HEAD_LEN + body,
-               wire + KVSPACE_XVALUE_HEAD_LEN + body, (size_t)attributes);
-    return KVSPACE_OK;
-}
-static int copy_key_locked(kvspace_t *store, const char *source, const char *destination) {
-    if (!key_text_valid(source) || !key_text_valid(destination))
-        return KVSPACE_INVALID;
-    const uint8_t *raw = NULL;
-    uint64_t raw_length = 0;
-    int status = read_wire_locked(store, source, &raw, &raw_length);
-    if (status != KVSPACE_OK)
-        return status;
-    uint8_t *temporary = malloc((size_t)raw_length);
-    if (!temporary)
-        return KVSPACE_BACKEND;
-    memcpy(temporary, raw, (size_t)raw_length);
-    status = write_wire_locked(store, destination, temporary, raw_length);
-    free(temporary);
+        list_generation_bump(locks->store);
     return status;
 }
-static int copy_tree_locked(kvspace_t *store, const char *source, const char *destination) {
-    if (!key_text_valid(source) || !key_text_valid(destination))
+static int resize_binding(index_locks_t *locks, const key_location_t *location, const char *key,
+                          int length, uint64_t body_length, uint64_t attribute_length,
+                          uint64_t *out_offset) {
+    kvspace_t *store = locks->store;
+    if (attribute_length > UINT16_MAX || body_length > INT32_MAX - KVSPACE_XVALUE_HEAD_LEN - attribute_length)
         return KVSPACE_INVALID;
-    if (store_sync(store) != 0)
-        return KVSPACE_BACKEND;
-    size_t source_length = strlen(source);
-    size_t destination_length = strlen(destination);
-    size_t source_base_length = subtree_base_length(source, source_length);
-    size_t destination_base_length = subtree_base_length(destination, destination_length);
-    char source_base[1024], destination_base[1024];
-    if (source_base_length)
-        memcpy(source_base, source, source_base_length);
-    source_base[source_base_length] = 0;
-    if (destination_base_length)
-        memcpy(destination_base, destination, destination_base_length);
-    destination_base[destination_base_length] = 0;
-    if (source_base_length == destination_base_length &&
-        memcmp(source_base, destination_base, source_base_length) == 0)
-        return KVSPACE_OK;
-    if (subtree_key(source_base, source_base_length, destination_base) ||
-        subtree_key(destination_base, destination_base_length, source_base))
-        return KVSPACE_INVALID;
-    keyscan_t keys = {0};
-    subtree_visit_t visit = {.base = source_base, .length = source_base_length, .names = &keys};
-    if (visit_subtree_locked(store, &visit) != 0) {
-        keyscan_free(&keys);
-        return KVSPACE_BACKEND;
-    }
-    char target[1024];
-    for (int32_t i = 0; i < keys.count; i++) {
-        const char *key = keys.keys[i];
-        const char *suffix = key + source_base_length;
-        size_t suffix_length = strlen(suffix);
-        if (destination_base_length + suffix_length >= sizeof target) {
-            keyscan_free(&keys);
-            return KVSPACE_INVALID;
-        }
-        memcpy(target, destination_base, destination_base_length);
-        memcpy(target + destination_base_length, suffix, suffix_length + 1);
-        if (!key_text_valid(target)) {
-            keyscan_free(&keys);
-            return KVSPACE_INVALID;
-        }
-    }
-    int status = delete_tree_locked(store, destination);
-    if (status != KVSPACE_OK) {
-        keyscan_free(&keys);
-        return status;
-    }
-    for (int32_t i = 0; i < keys.count; i++) {
-        const char *key = keys.keys[i];
-        const char *suffix = key + source_base_length;
-        size_t suffix_length = strlen(suffix);
-        memcpy(target, destination_base, destination_base_length);
-        memcpy(target + destination_base_length, suffix, suffix_length + 1);
-        status = copy_key_locked(store, key, target);
-        if (status != KVSPACE_OK) {
-            keyscan_free(&keys);
-            return status;
-        }
-    }
-    keyscan_free(&keys);
-    return KVSPACE_OK;
-}
-static uint8_t *storage_data_base(kvspace_t *store) {
-    return store->region_data.base;
-}
-static int realloc_key_locked(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor,
-                              uint64_t body_length, uint64_t attribute_length,
-                              uint64_t *out_offset) {
-    *out_offset = 0;
-    if (attribute_length > UINT16_MAX)
-        return KVSPACE_INVALID;
-    uint64_t need = KVSPACE_XVALUE_HEAD_LEN + body_length;
-    if (need < body_length || need > UINT64_MAX - attribute_length)
-        return KVSPACE_INVALID;
-    need += attribute_length;
-    if (need > INT32_MAX)
-        return KVSPACE_INVALID;
-    key_location_t location;
-    int status = locate_key(store, key, length, anchor, &location);
-    if (status != KVSPACE_OK)
-        return status;
-    uint64_t old_header_value = location.node ? adaptive_radix_tree_value_load(location.node) : 0;
+#ifdef RECOVERY_TEST_HOOKS
+    if (index_operation_probe && key)
+        index_operation_probe(key);
+#endif
+    uint64_t need = KVSPACE_XVALUE_HEAD_LEN + body_length + attribute_length;
+    uint64_t old_header_value = location->node ? adaptive_radix_tree_value_load(location->node) : 0;
     if (ADAPTIVE_RADIX_TREE_VALUE_HAS(old_header_value)) {
         uint64_t offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(old_header_value);
         uint64_t old_capacity = nestedslotboxmalloc_allocated_size(store->region_header.base, offset);
@@ -377,10 +231,8 @@ static int realloc_key_locked(kvspace_t *store, const char *key, int length, con
         return KVSPACE_BACKEND;
     memset(store->region_data.base + offset + KVSPACE_XVALUE_HEAD_LEN, 0, (size_t)need - KVSPACE_XVALUE_HEAD_LEN);
     storage_write_head(store->region_data.base + offset, body_length, attribute_length);
-    structure_seq_begin(store);
-    status = bind_key(store, &location, key, length, offset);
+    int status = bind_key(locks, location, key, length, ADAPTIVE_RADIX_TREE_VALUE_MAKE(1, offset));
     if (status != KVSPACE_OK) {
-        structure_seq_end(store);
         release_value_allocation(store, offset);
         return status;
     }
@@ -388,40 +240,89 @@ static int realloc_key_locked(kvspace_t *store, const char *key, int length, con
         release_value_allocation(store, ADAPTIVE_RADIX_TREE_VALUE_OFFSET(old_header_value));
     else
         list_generation_bump(store);
-    structure_seq_end(store);
     *out_offset = offset;
     return KVSPACE_OK;
 }
-static int free_key_locked(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor) {
-    key_location_t location;
-    int status = locate_key(store, key, length, anchor, &location);
-    if (status != KVSPACE_OK)
-        return status;
-    if (!location.node || !ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(location.node)))
+static int free_binding(index_locks_t *locks, const key_location_t *location, const char *key, int length) {
+    if (!location->node || !ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(location->node)))
         return KVSPACE_MISSING;
     if (!length || ending_separator(key, (size_t)length) != SEPARATOR_NONE) {
-        status = storage_has_children(store, location.node);
-        if (status != KVSPACE_OK)
+        int status = lock_descendants(locks, location->node);
+        if (status)
+            return status;
+        status = storage_has_children(locks->store, location->node);
+        if (status)
             return status;
     }
-    structure_seq_begin(store);
-    unbind_node_locked(store, location.node);
-    list_generation_bump(store);
-    structure_seq_end(store);
+    unbind_node_locked(locks->store, location->node);
+    list_generation_bump(locks->store);
     return KVSPACE_OK;
 }
-static int makeindex_key_locked(kvspace_t *store, const char *key) {
-    if (!key_text_valid(key))
-        return KVSPACE_INVALID;
-    if (!storage_is_index_key(key))
-        return KVSPACE_INVALID;
-    uint64_t offset = 0;
-    int return_code = resolve_root_locked(store, key, &offset);
-    if (return_code == KVSPACE_OK)
-        return KVSPACE_OK;
-    if (return_code != KVSPACE_MISSING)
-        return return_code;
-    return realloc_key_locked(store, key, (int)strlen(key), NULL, 0, 0, &offset);
+static int copy_binding(index_locks_t *locks, uint64_t source_offset, const key_location_t *destination,
+                        const char *key, int length) {
+    uint8_t *base = locks->store->region_data.base;
+    const kvspaceXvalueHead *source = (const kvspaceXvalueHead *)(base + source_offset);
+    uint64_t body = kvspaceXvalueHeadLen(source);
+    uint64_t attributes = kvspaceXvalueHeadAttrsLen(source);
+    uint64_t offset;
+    int status = resize_binding(locks, destination, key, length, body, attributes, &offset);
+    if (!status && offset != source_offset)
+        memcpy(base + offset + KVSPACE_XVALUE_HEAD_LEN, base + source_offset + KVSPACE_XVALUE_HEAD_LEN,
+               (size_t)(body + attributes));
+    return status;
+}
+static int copy_key_locked(index_locks_t *locks, const char *source, int source_length,
+                           const char *destination, int destination_length) {
+    key_location_t location;
+    int status = locate_key(locks, source, source_length, NULL, &location);
+    if (status)
+        return status;
+    uint64_t value = location.node ? adaptive_radix_tree_value_load(location.node) : 0;
+    if (!ADAPTIVE_RADIX_TREE_VALUE_HAS(value))
+        return KVSPACE_MISSING;
+    status = locate_key(locks, destination, destination_length, NULL, &location);
+    return status ? status : copy_binding(locks, ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value),
+                                           &location, destination, destination_length);
+}
+static int copy_tree_locked(index_locks_t *locks, const char *source, const char *destination,
+                            size_t source_length, size_t destination_length, keyscan_t *keys) {
+    subtree_visit_t visit = {.base = source, .length = source_length, .names = keys};
+    int status = visit_subtree_locked(locks, &visit);
+    if (status)
+        return status;
+    char target[1024];
+    memcpy(target, destination, destination_length);
+    for (int32_t index = 0; index < keys->count; index++) {
+        copy_entry_t *entry = &keys->entries[index];
+        const char *suffix = entry->name + source_length;
+        size_t suffix_length = strlen(suffix);
+        if (destination_length + suffix_length >= sizeof target)
+            return KVSPACE_INVALID;
+        memcpy(target + destination_length, suffix, suffix_length + 1);
+        int length = validated_key_length(target, NULL);
+        if (length < 0)
+            return length;
+        key_location_t location;
+        status = locate_key(locks, target, length, NULL, &location);
+        if (status)
+            return status;
+        if (!location.node) {
+            status = bind_key(locks, &location, target, length, 0);
+            if (status)
+                return status;
+            status = locate_key(locks, target, length, NULL, &location);
+            if (status)
+                return status;
+        }
+        entry->destination = location.node;
+    }
+    status = delete_tree_locked(locks, destination);
+    for (int32_t index = 0; !status && index < keys->count; index++) {
+        copy_entry_t *entry = &keys->entries[index];
+        key_location_t location = {.node = current_node(locks->store, entry->destination)};
+        status = copy_binding(locks, entry->source_offset, &location, NULL, 0);
+    }
+    return status;
 }
 static int kvspace_data_source_name_path(const char *data_source_name, char *out, size_t out_size) {
     if (!data_source_name)
@@ -453,7 +354,7 @@ KVSPACE_PUBLIC void kvspaceClose(void *handle) {
     close_shared_memory_store((kvspace_t *)handle);
 }
 KVSPACE_PUBLIC uint8_t *kvspaceXvalueInProcessAddress(void *handle) {
-    return storage_data_base((kvspace_t *)handle);
+    return ((kvspace_t *)handle)->region_data.base;
 }
 KVSPACE_PUBLIC int kvspaceResolveOffset(void *handle, const char *key,
                                  const kvspace_anchor_t *anchor,
@@ -474,63 +375,90 @@ KVSPACE_PUBLIC int kvspaceRealloc(void *handle, const char *key, const kvspace_a
     int length = validated_key_length(key, anchor);
     if (length < 0)
         return length;
-    if (store_write_lock(store) != 0)
-        return KVSPACE_BACKEND;
-    int status = realloc_key_locked(store, key, length, anchor, body_length, attribute_length, out_value_offset);
-    store_write_unlock(store);
+    index_locks_t locks;
+    int status;
+    do {
+        begin_index_operation(&locks, store);
+        key_location_t location;
+        status = locate_key(&locks, key, length, anchor, &location);
+        if (!status)
+            status = resize_binding(&locks, &location, key, length, body_length, attribute_length, out_value_offset);
+    } while (end_index_operation(&locks));
     return status;
 }
 KVSPACE_PUBLIC int kvspaceFree(void *handle, const char *key, const kvspace_anchor_t *anchor) {
-    kvspace_t *store = handle;
     int length = validated_key_length(key, anchor);
     if (length < 0)
         return length;
-    if (store_write_lock(store) != 0)
-        return KVSPACE_BACKEND;
-    int status = free_key_locked(store, key, length, anchor);
-    store_write_unlock(store);
+    index_locks_t locks;
+    int status;
+    do {
+        begin_index_operation(&locks, handle);
+        key_location_t location;
+        status = locate_key(&locks, key, length, anchor, &location);
+        if (!status)
+            status = free_binding(&locks, &location, key, length);
+    } while (end_index_operation(&locks));
     return status;
 }
-KVSPACE_PUBLIC int kvspaceCp(void *handle, const char *old_key,
-                             const char *new_key) {
-    kvspace_t *store = (kvspace_t *)handle;
-    if (!key_text_valid(old_key) || !key_text_valid(new_key))
+KVSPACE_PUBLIC int kvspaceCp(void *handle, const char *source, const char *destination) {
+    int source_length = validated_key_length(source, NULL);
+    int destination_length = validated_key_length(destination, NULL);
+    if (source_length < 0 || destination_length < 0)
         return KVSPACE_INVALID;
-    if (store_write_lock(store) != 0)
-        return KVSPACE_BACKEND;
-    int status = copy_key_locked(store, old_key, new_key);
-    store_write_unlock(store);
+    index_locks_t locks;
+    int status;
+    do {
+        begin_index_operation(&locks, handle);
+        status = copy_key_locked(&locks, source, source_length, destination, destination_length);
+    } while (end_index_operation(&locks));
     return status;
 }
 KVSPACE_PUBLIC int kvspaceMkindex(void *handle, const char *key) {
-    kvspace_t *store = (kvspace_t *)handle;
-    if (!key_text_valid(key) || !storage_is_index_key(key))
+    int length = validated_key_length(key, NULL);
+    if (length < 0 || !storage_is_index_key(key))
         return KVSPACE_INVALID;
-    if (store_write_lock(store) != 0)
-        return KVSPACE_BACKEND;
-    int status = makeindex_key_locked(store, key);
-    store_write_unlock(store);
+    index_locks_t locks;
+    int status;
+    do {
+        begin_index_operation(&locks, handle);
+        key_location_t location;
+        status = locate_key(&locks, key, length, NULL, &location);
+        if (!status && (!location.node || !ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(location.node)))) {
+            uint64_t offset;
+            status = resize_binding(&locks, &location, key, length, 0, 0, &offset);
+        }
+    } while (end_index_operation(&locks));
     return status;
 }
 KVSPACE_PUBLIC int kvspaceDeltree(void *handle, const char *key) {
-    kvspace_t *store = (kvspace_t *)handle;
     if (!key_text_valid(key))
         return KVSPACE_INVALID;
-    if (store_write_lock(store) != 0)
-        return KVSPACE_BACKEND;
-    int status = delete_tree_locked(store, key);
-    store_write_unlock(store);
+    index_locks_t locks;
+    int status;
+    do {
+        begin_index_operation(&locks, handle);
+        status = delete_tree_locked(&locks, key);
+    } while (end_index_operation(&locks));
     return status;
 }
-KVSPACE_PUBLIC int kvspaceCpdir(void *handle, const char *source_key,
-                                const char *destination_key) {
-    kvspace_t *store = (kvspace_t *)handle;
-    if (!key_text_valid(source_key) || !key_text_valid(destination_key))
+KVSPACE_PUBLIC int kvspaceCpdir(void *handle, const char *source, const char *destination) {
+    if (!key_text_valid(source) || !key_text_valid(destination))
         return KVSPACE_INVALID;
-    if (store_write_lock(store) != 0)
-        return KVSPACE_BACKEND;
-    int status = copy_tree_locked(store, source_key, destination_key);
-    store_write_unlock(store);
+    size_t source_length = subtree_base_length(source, strlen(source));
+    size_t destination_length = subtree_base_length(destination, strlen(destination));
+    if (source_length == destination_length && !memcmp(source, destination, source_length))
+        return KVSPACE_OK;
+    if (subtree_key(source, source_length, destination) || subtree_key(destination, destination_length, source))
+        return KVSPACE_INVALID;
+    index_locks_t locks;
+    int status;
+    do {
+        begin_index_operation(&locks, handle);
+        keyscan_t keys = {0};
+        status = copy_tree_locked(&locks, source, destination, source_length, destination_length, &keys);
+        keyscan_free(&keys);
+    } while (end_index_operation(&locks));
     return status;
 }
 KVSPACE_PUBLIC int kvspaceListlen(void *handle, const char *key,
