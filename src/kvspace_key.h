@@ -65,11 +65,20 @@ int key_text_valid(const char *key);
 size_t subtree_base_length(const char *path, size_t length);
 int subtree_key(const char *base, size_t base_length, const char *key);
 void keyscan_free(keyscan_t *scan);
-int storage_has_children(kvspace_t *store, const char *key);
+typedef struct {
+    adaptive_radix_tree_header_t *node;
+    adaptive_radix_tree_header_t *branch;
+    int32_t *incoming;
+    int depth;
+    int shared;
+} key_location_t;
+int validated_key_length(const char *key, const kvspace_anchor_t *anchor);
+int locate_key(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor,
+               key_location_t *location);
+int bind_key(kvspace_t *store, const key_location_t *location, const char *key, int length, uint64_t offset);
+int storage_has_children(kvspace_t *store, const adaptive_radix_tree_header_t *directory);
 int storage_is_index_key(const char *key);
 int32_t adaptive_radix_tree_id_of(kvspace_t *store, const void *pointer);
-adaptive_radix_tree_header_t *adaptive_radix_tree_search(kvspace_t *store, int32_t node_id, const uint8_t *key, int key_length);
-int32_t adaptive_radix_tree_insert(kvspace_t *store, int32_t node_id, const uint8_t *key, int key_length, int depth, uint64_t offset);
 typedef struct {
     const char *base;
     size_t length;
@@ -78,7 +87,6 @@ typedef struct {
 } subtree_visit_t;
 int visit_subtree_locked(kvspace_t *store, subtree_visit_t *visit);
 void unbind_node_locked(kvspace_t *store, adaptive_radix_tree_header_t *node);
-int resolve_root(kvspace_t *store, const char *key, uint64_t *out_offset);
 int resolve_root_locked(kvspace_t *store, const char *key, uint64_t *out_offset);
 int resolve_anchor(kvspace_t *store, const char *key, const kvspace_anchor_t *anchor, uint64_t *out_offset);
 int anchor_of_key(kvspace_t *store, const char *directory_key, kvspace_anchor_t *out_anchor);

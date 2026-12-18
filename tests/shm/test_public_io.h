@@ -29,7 +29,7 @@ static int t_set_wire(void *kv, const char *key, const uint8_t *wire,
     uint64_t body = kvspaceXvalueHeadLen(head);
     uint64_t attrs = kvspaceXvalueHeadAttrsLen(head);
     uint64_t off = 0;
-    if (kvspaceRealloc(kv, key, body, attrs, &off) != 0)
+    if (kvspaceRealloc(kv, key, NULL, body, attrs, &off) != 0)
         return -1;
     uint8_t *base = kvspaceXvalueInProcessAddress(kv);
     if (!base)
@@ -77,7 +77,7 @@ static uint8_t *t_get_wire(void *kv, const char *key, int resolve,
     return t_get_wire_depth(kv, key, resolve, out_len, 0);
 }
 static int t_del(void *kv, const char *key) {
-    return kvspaceFree(kv, key) == KVSPACE_OK ? 0 : -1;
+    return kvspaceFree(kv, key, NULL) == KVSPACE_OK ? 0 : -1;
 }
 static int t_deltree(void *kv, const char *key) {
     return kvspaceDeltree(kv, key) == KVSPACE_OK ? 0 : -1;
@@ -93,7 +93,7 @@ static int t_mkindex(void *kv, const char *key) {
 }
 static int t_realloc(void *kv, const char *key, uint64_t body_len,
                      uint64_t attr_len, uint64_t *out_offset) {
-    return kvspaceRealloc(kv, key, body_len, attr_len, out_offset) == KVSPACE_OK ? 0 : -1;
+    return kvspaceRealloc(kv, key, NULL, body_len, attr_len, out_offset) == KVSPACE_OK ? 0 : -1;
 }
 static uint8_t *t_data_base(void *kv) {
     return kvspaceXvalueInProcessAddress(kv);

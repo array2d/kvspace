@@ -58,6 +58,9 @@ Go/Python/Rust 扩展运行期取，免去硬编码裸字面量。运行期成�
   `HAS_CHILDREN=-ENOTEMPTY`、`BACKEND=-EIO`。
 - **key 语法**：绝对 key 以 `/` 开头；分隔符只有 `/` 与 `·`；末字节是分隔符的
   key 是目录（索引），否则是值；相邻分隔符、长度 ≥1024 一律 `INVALID`。
+- `kvspaceResolveOffset`、`kvspaceRealloc`、`kvspaceFree` 的第三个参数均为 `const kvspace_anchor_t *anchor`。
+  写接口的二进制签名已变化，所有调用方需要用新头文件重新编译。传入同一存储实例签发的原始锚点，不能自行修改字段。
+  空后缀表示目录自身。删除后原锚点仍代表该路径，非空后缀可以创建新成员，不会隐式创建父目录的值。
 - **anchor**：`NULL` 表示按绝对 key 从根解析；非空表示从 `node_offset` 指向的
   目录节点按**相对后缀**解析，key 不得再以 `/` 开头。`epoch` 用于观测结构世代，
   `flags` 必须含 `KVSPACE_ANCHOR_FLAG_INDEX`。偏移不属于当前 ART 已分配区、
@@ -118,7 +121,7 @@ kvlang 仓的 `tutorial-c/` 与 `bindings/{py,rust}/`。
 ## Install
 
 ```bash
-cmake --install build                   # libkvspace.so.1 + include/ + kvspace.pc
+cmake --install build                   # libkvspace.so.2 + include/ + kvspace.pc
 ```
 
 ## 目录

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(kvspace VERSION 1.0.0 LANGUAGES C)
+project(kvspace VERSION 2.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -69,6 +69,7 @@ if(BUILD_TESTING)
         "art_scan|test_art_scan"
         "art_alignment|test_art_alignment"
         "anchor_hook|test_anchor_hook"
+        "anchor_write|test_anchor_write"
         "anchor_cross_process|test_anchor_cross_process"
         "shm_split|test_shm_split"
         "storage_abi|test_storage_abi"
@@ -104,8 +105,8 @@ if(BUILD_TESTING)
 endif()
 
 set_target_properties(kvspace PROPERTIES
-    VERSION 1.0.0
-    SOVERSION 1
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
 )
 
 find_package(Threads REQUIRED)
