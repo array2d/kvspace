@@ -260,7 +260,7 @@ int main(void) {
     }
     CHECK(kvspaceMkindex(h, "/p/") == KVSPACE_OK,"mkindex /p/");
     uint64_t parent_offset = 0;
-    CHECK(kvspaceRealloc(h, "/p/c", 8, 0, &parent_offset) ==
+    CHECK(kvspaceRealloc(h, "/p/c", NULL, 8, 0, &parent_offset) ==
               KVSPACE_OK,"realloc /p/c");
     uint8_t expected[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     uint8_t *base = kvspaceXvalueInProcessAddress(h);
@@ -293,7 +293,7 @@ int main(void) {
     CHECK(gate_read(up[0], &gate) == 0 && gate == 1,
           "child stage 1 failed (gate %d)", (int)gate);
     uint64_t other_offset = 0;
-    CHECK(kvspaceRealloc(h, "/other/x", 4, 0, &other_offset) ==
+    CHECK(kvspaceRealloc(h, "/other/x", NULL, 4, 0, &other_offset) ==
               KVSPACE_OK,"realloc /other/x");
     kvspace_anchor_t after = {0};
     CHECK(kvspaceAnchorOf(h, "/p/", &after) == KVSPACE_OK,"anchor_of /p/ after insert");
@@ -303,7 +303,7 @@ int main(void) {
     CHECK(gate_write(down[1], '2') == 0, "write gate 2 failed");
     CHECK(gate_read(up[0], &gate) == 0 && gate == 1,
           "child stage 2 failed (gate %d)", (int)gate);
-    CHECK(kvspaceFree(h, "/p/c") == KVSPACE_OK,"free /p/c");
+    CHECK(kvspaceFree(h, "/p/c", NULL) == KVSPACE_OK,"free /p/c");
     CHECK(gate_write(down[1], '3') == 0, "write gate 3 failed");
     CHECK(gate_read(up[0], &gate) == 0 && gate == 1,
           "child stage 3 failed (gate %d)", (int)gate);
@@ -318,7 +318,7 @@ int main(void) {
         uint8_t y[4] = {0x11, 0x22, 0x33, 0x44};
         uint64_t y_offset = 0;
         CHECK(kvspaceMkindex(h, "/ms/") == KVSPACE_OK,"mkindex /ms/");
-        CHECK(kvspaceRealloc(h, "/ms/sub/y", sizeof y, 0, &y_offset) == KVSPACE_OK,"realloc /ms/sub/y");
+        CHECK(kvspaceRealloc(h, "/ms/sub/y", NULL, sizeof y, 0, &y_offset) == KVSPACE_OK,"realloc /ms/sub/y");
         if (base)
             memcpy(base + y_offset + KVSPACE_XVALUE_HEAD_LEN, y, sizeof y);
         uint64_t absolute = 0;
@@ -334,7 +334,7 @@ int main(void) {
         uint8_t body[8] = {9, 8, 7, 6, 5, 4, 3, 2};
         uint64_t c_offset = 0;
         CHECK(kvspaceMkindex(h, "/mv/") == KVSPACE_OK,"mkindex /mv/");
-        CHECK(kvspaceRealloc(h, "/mv/c", sizeof body, 0, &c_offset) == KVSPACE_OK,"realloc /mv/c");
+        CHECK(kvspaceRealloc(h, "/mv/c", NULL, sizeof body, 0, &c_offset) == KVSPACE_OK,"realloc /mv/c");
         if (base)
             memcpy(base + c_offset + KVSPACE_XVALUE_HEAD_LEN, body,
                    sizeof body);
@@ -346,7 +346,7 @@ int main(void) {
             char key[32];
             uint64_t temporary = 0;
             snprintf(key, sizeof key, "/mv/%c", extra[i]);
-            CHECK(kvspaceRealloc(h, key, 1, 0, &temporary) ==
+            CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &temporary) ==
                       KVSPACE_OK,"realloc %s", key);
         }
         kvspace_anchor_t moved = {0};
@@ -365,7 +365,7 @@ int main(void) {
         uint8_t dbody[2] = {0x5a, 0x5b};
         uint64_t x_offset = 0;
         CHECK(kvspaceMkindex(h, "/m·") == KVSPACE_OK,"mkindex /m·");
-        CHECK(kvspaceRealloc(h, "/m·x", sizeof dbody, 0, &x_offset) == KVSPACE_OK,"realloc /m·x");
+        CHECK(kvspaceRealloc(h, "/m·x", NULL, sizeof dbody, 0, &x_offset) == KVSPACE_OK,"realloc /m·x");
         if (base)
             memcpy(base + x_offset + KVSPACE_XVALUE_HEAD_LEN, dbody,
                    sizeof dbody);
@@ -379,7 +379,7 @@ int main(void) {
         uint8_t pbody[4] = {1, 2, 3, 4};
         uint64_t p_offset = 0;
         CHECK(kvspaceMkindex(h, "/pc/") == KVSPACE_OK,"mkindex /pc/");
-        CHECK(kvspaceRealloc(h, "/pc/v", sizeof pbody, 0, &p_offset) == KVSPACE_OK,"realloc /pc/v");
+        CHECK(kvspaceRealloc(h, "/pc/v", NULL, sizeof pbody, 0, &p_offset) == KVSPACE_OK,"realloc /pc/v");
         if (base)
             memcpy(base + p_offset + KVSPACE_XVALUE_HEAD_LEN, pbody,
                    sizeof pbody);
@@ -398,7 +398,7 @@ int main(void) {
             kvspace_anchor_t anchors[64];
             uint64_t keep_offsets[64];
             uint64_t cur_offset = 0;
-            CHECK(kvspaceRealloc(writer, "/swmr_cur", 8, 0, &cur_offset) == KVSPACE_OK,
+            CHECK(kvspaceRealloc(writer, "/swmr_cur", NULL, 8, 0, &cur_offset) == KVSPACE_OK,
                   "realloc /swmr_cur");
             uint8_t *wbase = kvspaceXvalueInProcessAddress(writer);
             volatile int32_t *cur_dir =
@@ -409,7 +409,7 @@ int main(void) {
                 snprintf(dir_key, sizeof dir_key, "/swmr%02d/", d);
                 snprintf(keep_key, sizeof keep_key, "/swmr%02d/keep", d);
                 CHECK(kvspaceMkindex(writer, dir_key) == KVSPACE_OK, "mkindex %s", dir_key);
-                CHECK(kvspaceRealloc(writer, keep_key, 8, 0, &keep_offsets[d]) == KVSPACE_OK,
+                CHECK(kvspaceRealloc(writer, keep_key, NULL, 8, 0, &keep_offsets[d]) == KVSPACE_OK,
                       "realloc %s", keep_key);
                 CHECK(kvspaceAnchorOf(writer, dir_key, &anchors[d]) == KVSPACE_OK,
                       "anchor_of %s", dir_key);
@@ -460,7 +460,7 @@ int main(void) {
                     char sibling_key[48];
                     uint64_t sibling_off = 0;
                     snprintf(sibling_key, sizeof sibling_key, "/swmr%02d/%c", d, extra_bytes[s]);
-                    if (kvspaceRealloc(writer, sibling_key, 8, 0, &sibling_off) != KVSPACE_OK)
+                    if (kvspaceRealloc(writer, sibling_key, NULL, 8, 0, &sibling_off) != KVSPACE_OK)
                         ++failures;
                 }
             }
@@ -484,7 +484,7 @@ int main(void) {
                         char mkey[48];
                         uint64_t moff = 0;
                         snprintf(mkey, sizeof mkey, "/mw/k_%03d_p%d", i, w);
-                        if (kvspaceRealloc(wh, mkey, 8, 0, &moff) != KVSPACE_OK)
+                        if (kvspaceRealloc(wh, mkey, NULL, 8, 0, &moff) != KVSPACE_OK)
                             _exit(3);
                     }
                     kvspaceClose(wh);

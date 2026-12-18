@@ -7,7 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "test_public_io.h"
-#define SBO_DATA_SIZE (8UL * 64 * 64 * 64 * 64)
+#define VALUE_REGION_SIZE (8UL * 64 * 64 * 64 * 64)
 static int write_new_body(kvspace_t *kv, const char *key, uint64_t body_len,
                           uint8_t **body);
 static int failures = 0;
@@ -79,7 +79,7 @@ static int do_list(kvspace_t *kv, const char *pfx, char ***on, int32_t *n) {
 }
 static void t_correct(const char *db) {
   printf("[correct] isolation, nested, compressed prefix, miss, deltree, cptree\n");
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open failed");
   CHECK(set_int32(kv, "/lib/a", 1) == 0, "set /lib/a");
   CHECK(set_int32(kv, "/lib/b", 2) == 0, "set /lib/b");
@@ -211,7 +211,7 @@ static void t_scale(const char *db) {
   const int lo = 1000, hi = 8000, reps = 400;
   printf("[scale] List(/t/) vs sibling tree size %d -> %d, %d reps\n", lo, hi,
          reps);
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open failed");
   CHECK(set_int32(kv, "/t/a", 1) == 0, "set /t/a");
   CHECK(set_int32(kv, "/t/b", 2) == 0, "set /t/b");
@@ -238,7 +238,7 @@ static void t_scale(const char *db) {
   t_close(kv);
 }
 static void t_wide(const char *db) {
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open wide failed");
   for (int i = 0; i < 4097; i++) {
     char key[32];
@@ -303,7 +303,7 @@ static void expect_children_set(kvspace_t *kv, const char *prefix, bool ex,
 }
 static void t_direct_children(const char *db) {
   printf("[children] markers, tombstones, split UTF-8, fanout, extindex, reopen\n");
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open children failed");
   CHECK(set_int32(kv, "/abc/name·field/value", 5) == 0, "split separator");
   const char *utf8[] = {"name·"};
@@ -354,7 +354,7 @@ static void t_direct_children(const char *db) {
   const char *marker_only[] = {"child/"};
   expect_children(kv, "/many/", false, marker_only, 1);
   t_close(kv);
-  kv = t_open(db, SBO_DATA_SIZE);
+  kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "reopen children failed");
   expect_children(kv, "/many/", false, marker_only, 1);
   expect_children(kv, "/dead/", false, NULL, 0);

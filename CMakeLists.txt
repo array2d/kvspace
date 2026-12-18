@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(kvspace VERSION 1.0.0 LANGUAGES C)
+project(kvspace VERSION 2.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -27,9 +27,11 @@ target_include_directories(kvspace
         src
 )
 
-foreach(header IN ITEMS blockmalloc/blockmalloc.h slotsboxmalloc/slotsboxobj.h)
+foreach(header IN ITEMS blockmalloc/blockmalloc.h nestedslotboxmalloc/nestedslotboxmalloc.h)
     string(REGEX REPLACE "/[^/]+$" "" header_directory "${header}")
     set(pin_candidates
+        "${CMAKE_CURRENT_SOURCE_DIR}/build/dependencies/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../${header_directory}/include"
         "/usr/local/include"
         "/usr/include")
     find_path(KVSPACE_${header_directory}_INCLUDE_DIRECTORY
@@ -67,6 +69,7 @@ if(BUILD_TESTING)
         "art_scan|test_art_scan"
         "art_alignment|test_art_alignment"
         "anchor_hook|test_anchor_hook"
+        "anchor_write|test_anchor_write"
         "anchor_cross_process|test_anchor_cross_process"
         "shm_split|test_shm_split"
         "storage_abi|test_storage_abi"
@@ -102,8 +105,8 @@ if(BUILD_TESTING)
 endif()
 
 set_target_properties(kvspace PROPERTIES
-    VERSION 1.0.0
-    SOVERSION 1
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
 )
 
 find_package(Threads REQUIRED)

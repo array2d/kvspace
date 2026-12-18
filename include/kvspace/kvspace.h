@@ -30,9 +30,9 @@ int kvspaceResolveOffset(void *handle, const char *key,
                          uint64_t *out_value_offset);
 int kvspaceAnchorOf(void *handle, const char *directory_key,
                     kvspace_anchor_t *out_anchor);
-int kvspaceRealloc(void *handle, const char *key, uint64_t body_length,
-                   uint64_t attr_length, uint64_t *out_value_offset);
-int kvspaceFree(void *handle, const char *key);
+int kvspaceRealloc(void *handle, const char *key, const kvspace_anchor_t *anchor,
+                   uint64_t body_length, uint64_t attr_length, uint64_t *out_value_offset);
+int kvspaceFree(void *handle, const char *key, const kvspace_anchor_t *anchor);
 int kvspaceCp(void *handle, const char *old_key, const char *new_key);
 int kvspaceMkindex(void *handle, const char *key);
 int kvspaceDeltree(void *handle, const char *key);

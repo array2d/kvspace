@@ -81,6 +81,12 @@ static void check_suffix(void *h, const kvspace_anchor_t *anchor, const char *te
     int rc = kvspaceResolveOffset(h, suffix, anchor, &off);
     int valid = expect_valid_suffix(suffix, anchor->depth);
     suffix_checked++;
+    if (!valid) {
+        uint64_t rejected = UINT64_MAX;
+        CHECK(kvspaceRealloc(h, suffix, anchor, 8, 0, &rejected) == KVSPACE_INVALID && rejected == 0,
+              "invalid anchored allocation");
+        CHECK(kvspaceFree(h, suffix, anchor) == KVSPACE_INVALID, "invalid anchored free");
+    }
     if ((rc != KVSPACE_INVALID) != valid) {
         CHECK(0, "anchor(depth=%u) 后缀合法性判定不符：期望 %s，rc=%d", anchor->depth,
               valid ? "合法" : "非法", rc);
@@ -150,19 +156,19 @@ static void test_key_validity(void *h) {
     }
     fill_key(key, KEY_LIMIT - 1);
     uint64_t off = 0;
-    CHECK(kvspaceRealloc(h, key, 1, 0, &off) == KVSPACE_OK, "长度 %d 的 key 必须可写", KEY_LIMIT - 1);
+    CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &off) == KVSPACE_OK, "长度 %d 的 key 必须可写", KEY_LIMIT - 1);
     CHECK(kvspaceResolveOffset(h, key, NULL, &off) == KVSPACE_OK, "长度 %d 的 key 必须可解析", KEY_LIMIT - 1);
-    CHECK(kvspaceFree(h, key) == KVSPACE_OK, "长度 %d 的 key 必须可删", KEY_LIMIT - 1);
+    CHECK(kvspaceFree(h, key, NULL) == KVSPACE_OK, "长度 %d 的 key 必须可删", KEY_LIMIT - 1);
     fill_key(key, KEY_LIMIT);
-    CHECK(kvspaceRealloc(h, key, 1, 0, &off) == KVSPACE_INVALID, "长度 %d 的 key 写入必须 INVALID", KEY_LIMIT);
-    CHECK(kvspaceFree(h, key) == KVSPACE_INVALID, "长度 %d 的 key 删除必须 INVALID", KEY_LIMIT);
+    CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &off) == KVSPACE_INVALID, "长度 %d 的 key 写入必须 INVALID", KEY_LIMIT);
+    CHECK(kvspaceFree(h, key, NULL) == KVSPACE_INVALID, "长度 %d 的 key 删除必须 INVALID", KEY_LIMIT);
     static const char *const invalid_keys[] = {"", "a", "a/b", "//", "/a//b", "/a/\xC2\xB7" "b",
                                                "/a\xC2\xB7\xC2\xB7" "b", "\xC2\xB7" "a",
                                                "/.kvspace-meta", "/.kvspace-meta/x"};
     for (size_t i = 0; i < sizeof invalid_keys / sizeof invalid_keys[0]; i++) {
-        CHECK(kvspaceRealloc(h, invalid_keys[i], 1, 0, &off) == KVSPACE_INVALID,
+        CHECK(kvspaceRealloc(h, invalid_keys[i], NULL, 1, 0, &off) == KVSPACE_INVALID,
               "非法 key #%zu 写入必须 INVALID", i);
-        CHECK(kvspaceFree(h, invalid_keys[i]) == KVSPACE_INVALID,
+        CHECK(kvspaceFree(h, invalid_keys[i], NULL) == KVSPACE_INVALID,
               "非法 key #%zu 删除必须 INVALID", i);
         CHECK(kvspaceResolveOffset(h, invalid_keys[i], NULL, &off) == KVSPACE_INVALID,
               "非法 key #%zu 解析必须 INVALID", i);
@@ -174,14 +180,14 @@ static void test_key_validity(void *h) {
         uint64_t written = 0, found = 0;
         CHECK(kvspaceResolveOffset(h, valid_keys[i], NULL, &found) == KVSPACE_MISSING,
               "合法 key #%zu 写入前必须 MISSING", i);
-        CHECK(kvspaceRealloc(h, valid_keys[i], 4, 0, &written) == KVSPACE_OK,
+        CHECK(kvspaceRealloc(h, valid_keys[i], NULL, 4, 0, &written) == KVSPACE_OK,
               "合法 key #%zu 必须可写", i);
         CHECK(kvspaceResolveOffset(h, valid_keys[i], NULL, &found) == KVSPACE_OK && found == written,
               "合法 key #%zu 必须解析到写入偏移", i);
     }
     for (size_t i = sizeof valid_keys / sizeof valid_keys[0]; i-- > 0;) {
         uint64_t found = 0;
-        CHECK(kvspaceFree(h, valid_keys[i]) == KVSPACE_OK, "合法 key #%zu 必须可删", i);
+        CHECK(kvspaceFree(h, valid_keys[i], NULL) == KVSPACE_OK, "合法 key #%zu 必须可删", i);
         CHECK(kvspaceResolveOffset(h, valid_keys[i], NULL, &found) == KVSPACE_MISSING,
               "合法 key #%zu 删除后必须 MISSING", i);
     }
@@ -231,7 +237,7 @@ static void add_children(void *h, const char *directory, int first, int last) {
             continue;
         uint64_t off = 0;
         snprintf(key, sizeof key, "%s%c", directory, byte);
-        CHECK(kvspaceRealloc(h, key, 1, 0, &off) == KVSPACE_OK, "realloc %s", key);
+        CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &off) == KVSPACE_OK, "realloc %s", key);
     }
     CHECK(ordinal == last, "首字节各不相同的子项不够：%d/%d", ordinal, last);
 }
@@ -240,8 +246,8 @@ static void test_walk_from_moved_node(void *h) {
     uint64_t x_off = 0, y_off = 0, found = 0;
     int moved = -1;
     CHECK(kvspaceMkindex(h, "/d/") == KVSPACE_OK, "mkindex /d/");
-    CHECK(kvspaceRealloc(h, "/d/x", 8, 0, &x_off) == KVSPACE_OK, "realloc /d/x");
-    CHECK(kvspaceRealloc(h, "/d/sub/deep/y", 8, 0, &y_off) == KVSPACE_OK, "realloc /d/sub/deep/y");
+    CHECK(kvspaceRealloc(h, "/d/x", NULL, 8, 0, &x_off) == KVSPACE_OK, "realloc /d/x");
+    CHECK(kvspaceRealloc(h, "/d/sub/deep/y", NULL, 8, 0, &y_off) == KVSPACE_OK, "realloc /d/sub/deep/y");
     kvspace_anchor_t anchor = {0};
     CHECK(kvspaceAnchorOf(h, "/d/", &anchor) == KVSPACE_OK, "anchor_of /d/");
     int rc = kvspaceTestArtWalkFromNode(store, anchor.node_offset, "x", &found, &moved);
@@ -281,7 +287,7 @@ static void test_lookup_matches_writes(void *h) {
     for (int i = 0; i < KEYS; i++) {
         snprintf(keys[i], sizeof keys[i], "/t/%d%sn%d%sleaf-%d", i % 7, separators[i % 2],
                  (i / 7) % 61, separators[(i / 3) % 2], i);
-        CHECK(kvspaceRealloc(h, keys[i], (uint64_t)(1 + i % 5), 0, &offsets[i]) == KVSPACE_OK,
+        CHECK(kvspaceRealloc(h, keys[i], NULL, (uint64_t)(1 + i % 5), 0, &offsets[i]) == KVSPACE_OK,
               "realloc %s", keys[i]);
     }
     int wrong = 0;
@@ -292,7 +298,7 @@ static void test_lookup_matches_writes(void *h) {
     }
     CHECK(wrong == 0, "%d 个 key 解析结果与写入偏移不符", wrong);
     for (int i = 0; i < KEYS; i += 2)
-        CHECK(kvspaceFree(h, keys[i]) == KVSPACE_OK, "free %s", keys[i]);
+        CHECK(kvspaceFree(h, keys[i], NULL) == KVSPACE_OK, "free %s", keys[i]);
     wrong = 0;
     for (int i = 0; i < KEYS; i++) {
         uint64_t found = 0;

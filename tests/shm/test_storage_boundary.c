@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#define SBO_DATA_SIZE (8UL * 64 * 64 * 64 * 64)
+#define VALUE_REGION_SIZE (8UL * 64 * 64 * 64 * 64)
 static int failures;
 #define CHECK(cond,...) \
     do { \
@@ -110,7 +110,7 @@ int main(void) {
         return 2;
     char path[180];
     snprintf(path, sizeof path, "%s/db", dir);
-    void *kv = t_open(path, SBO_DATA_SIZE);
+    void *kv = t_open(path, VALUE_REGION_SIZE);
     CHECK(kv != NULL, "open %s", path);
     if (!kv)
         return 2;
@@ -177,14 +177,14 @@ int main(void) {
         for (size_t i = 0;
              i < sizeof invalid_keys / sizeof invalid_keys[0]; i++) {
             uint64_t offset = 777;
-            int rc = kvspaceRealloc(kv, invalid_keys[i], 1, 0, &offset);
+            int rc = kvspaceRealloc(kv, invalid_keys[i], NULL, 1, 0, &offset);
             CHECK(rc == KVSPACE_INVALID, "key \"%s\" rc=%d expected INVALID",
                   invalid_keys[i], rc);
             CHECK(offset == 0, "key \"%s\" must leave out_offset zero (got %llu)",
                   invalid_keys[i], (unsigned long long)offset);
         }
         uint64_t meta_offset = 0;
-        CHECK(kvspaceRealloc(kv, "/.kvspace-meta·x", 1, 0, &meta_offset) == KVSPACE_OK,"/.kvspace-meta·x must be writable");
+        CHECK(kvspaceRealloc(kv, "/.kvspace-meta·x", NULL, 1, 0, &meta_offset) == KVSPACE_OK,"/.kvspace-meta·x must be writable");
         CHECK(resolve(kv, "/.kvspace-meta·x", &ignored) == KVSPACE_OK,
               "/.kvspace-meta·x must resolve after write");
         CHECK(kvspaceDeltree(kv, "") == KVSPACE_INVALID,
@@ -207,9 +207,9 @@ int main(void) {
     }
     {
         uint64_t offset = 0;
-        CHECK(kvspaceRealloc(kv, "/k/a·f", 1, 0, &offset) ==
+        CHECK(kvspaceRealloc(kv, "/k/a·f", NULL, 1, 0, &offset) ==
                   KVSPACE_OK,"seed /k/a·f");
-        CHECK(kvspaceRealloc(kv, "/k/z/q", 1, 0, &offset) ==
+        CHECK(kvspaceRealloc(kv, "/k/z/q", NULL, 1, 0, &offset) ==
                   KVSPACE_OK,"seed /k/z/q");
         int64_t count = -1;
         uint32_t max_len = 0;
@@ -264,7 +264,7 @@ int main(void) {
             free(buffer);
         }
         CHECK(kvspaceMkindex(kv, "/k/a·") == KVSPACE_OK, "mkindex /k/a·");
-        CHECK(kvspaceFree(kv, "/k/a·") == KVSPACE_HAS_CHILDREN,
+        CHECK(kvspaceFree(kv, "/k/a·", NULL) == KVSPACE_HAS_CHILDREN,
               "free non-empty · index must return HAS_CHILDREN");
         CHECK(kvspaceCpdir(kv, "/k/", "/k_copy/") == KVSPACE_OK,
               "cpdir /k/ -> /k_copy/");

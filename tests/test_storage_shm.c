@@ -19,7 +19,7 @@ static void test_resolve_realloc(void *kv) {
     uint64_t first = 0, again = 0, grown = 0;
     uint8_t *base = kvspaceXvalueInProcessAddress(kv);
     CHECK(base != NULL, "shm 后端必须提供非 NULL 的 kvspaceXvalueInProcessAddress");
-    CHECK(kvspaceRealloc(kv, "/ct/a", 8, 0, &first) == KVSPACE_OK,"realloc 创建失败");
+    CHECK(kvspaceRealloc(kv, "/ct/a", NULL, 8, 0, &first) == KVSPACE_OK,"realloc 创建失败");
     if (base) {
         uint64_t probe = 0x0123456789ABCDEFULL;
         memcpy(base + first + KVSPACE_XVALUE_HEAD_LEN, &probe, sizeof probe);
@@ -33,7 +33,7 @@ static void test_resolve_realloc(void *kv) {
           (unsigned long long)again, (unsigned long long)first);
     int rc = kvspaceResolveOffset(kv, "/ct/never", NULL, &again);
     CHECK(rc == KVSPACE_MISSING,"resolve 不存在的 key 应返回 MISSING，实得 %d ()", rc);
-    CHECK(kvspaceRealloc(kv, "/ct/a", 8, 0, &grown) == KVSPACE_OK,"同尺寸 realloc 失败");
+    CHECK(kvspaceRealloc(kv, "/ct/a", NULL, 8, 0, &grown) == KVSPACE_OK,"同尺寸 realloc 失败");
     CHECK(grown == first,
           "同尺寸 realloc 不该搬移：offset 从 %llu 变成 %llu",
           (unsigned long long)first, (unsigned long long)grown);
@@ -42,11 +42,11 @@ static void test_makeindex_free(void *kv) {
     uint64_t off = 0;
     CHECK(kvspaceMkindex(kv, "/idx/") == KVSPACE_OK,"makeindex 失败");
     CHECK(kvspaceMkindex(kv, "/idx/") == KVSPACE_OK,"makeindex 第二次应幂等成功");
-    CHECK(kvspaceFree(kv, "/idx/") == KVSPACE_OK,"free 空索引失败");
+    CHECK(kvspaceFree(kv, "/idx/", NULL) == KVSPACE_OK,"free 空索引失败");
     CHECK(kvspaceMkindex(kv, "/idx2/") == KVSPACE_OK,"makeindex /idx2/ 失败");
-    CHECK(kvspaceRealloc(kv, "/idx2/member", 4, 0, &off) ==
+    CHECK(kvspaceRealloc(kv, "/idx2/member", NULL, 4, 0, &off) ==
               KVSPACE_OK,"在 /idx2/ 下建成员失败");
-    CHECK(kvspaceFree(kv, "/idx2/") == KVSPACE_HAS_CHILDREN,
+    CHECK(kvspaceFree(kv, "/idx2/", NULL) == KVSPACE_HAS_CHILDREN,
           "free 非空索引应返回 HAS_CHILDREN");
     CHECK(kvspaceResolveOffset(kv, "/idx2/member", NULL, &off) ==
               KVSPACE_OK,"free 非空索引失败后，成员不该消失");
@@ -64,7 +64,7 @@ static void test_list(void *kv) {
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         char key[64];
         snprintf(key, sizeof key, "/ls/%s", names[i]);
-        CHECK(kvspaceRealloc(kv, key, 1, 0, &off) == KVSPACE_OK,"建成员 %s 失败", key);
+        CHECK(kvspaceRealloc(kv, key, NULL, 1, 0, &off) == KVSPACE_OK,"建成员 %s 失败", key);
     }
     CHECK(kvspaceListlen(kv, "/ls/", &count, &max_name) ==
               KVSPACE_OK,"listlen 失败");
@@ -95,11 +95,11 @@ static void test_list(void *kv) {
     CHECK(kvspaceList(kv, "/ls/", NULL, 0, &length, &listed, &gen_before) == KVSPACE_OK,"取 generation 基线失败");
     char key[64];
     snprintf(key, sizeof key, "/ls/%s", "dddd");
-    CHECK(kvspaceRealloc(kv, key, 1, 0, &off) == KVSPACE_OK,"新增成员失败");
+    CHECK(kvspaceRealloc(kv, key, NULL, 1, 0, &off) == KVSPACE_OK,"新增成员失败");
     CHECK(kvspaceList(kv, "/ls/", NULL, 0, &length, &listed, &gen_add) == KVSPACE_OK,"取新增后 generation 失败");
     CHECK(gen_add != gen_before, "新增成员后 generation 应前进，仍是 %llu",
           (unsigned long long)gen_add);
-    CHECK(kvspaceRealloc(kv, key, 2, 0, &off) == KVSPACE_OK,"改成员内容失败");
+    CHECK(kvspaceRealloc(kv, key, NULL, 2, 0, &off) == KVSPACE_OK,"改成员内容失败");
     CHECK(kvspaceList(kv, "/ls/", NULL, 0, &length, &listed, &gen_modify) == KVSPACE_OK,"取值修改后 generation 失败");
     CHECK(gen_modify == gen_add,
           "只改值不该推进 generation，从 %llu 变成 %llu",
@@ -127,7 +127,7 @@ static void test_existence_three_states(void *kv) {
     CHECK(kvspaceList(kv, "/never", names, sizeof names, &length, &listed,
                       &generation) == KVSPACE_MISSING,
           "从没建过的 /never 上 list 应返回 MISSING");
-    CHECK(kvspaceRealloc(kv, "/plain", 4, 0, &off) == KVSPACE_OK,"建普通值 /plain 失败");
+    CHECK(kvspaceRealloc(kv, "/plain", NULL, 4, 0, &off) == KVSPACE_OK,"建普通值 /plain 失败");
     CHECK(kvspaceListlen(kv, "/plain", &count, &max_name) ==
               KVSPACE_NOT_INDEX,
           "已存在的普通值 /plain 应返回 NOT_INDEX");
@@ -145,12 +145,15 @@ static void test_existence_three_states(void *kv) {
     CHECK(length == 0 && listed == 0,
           "已存在的空索引 list 应得 len=0 count=0，实得 %u/%u", length, listed);
     CHECK(kvspaceMkindex(kv, "/full/") == KVSPACE_OK,"建 /full/ 失败");
-    CHECK(kvspaceRealloc(kv, "/full/ab", 1, 0, &off) == KVSPACE_OK,"建 /full/ab 失败");
+    CHECK(kvspaceRealloc(kv, "/full/ab", NULL, 1, 0, &off) == KVSPACE_OK,"建 /full/ab 失败");
     CHECK(kvspaceListlen(kv, "/full/", &count, &max_name) ==
               KVSPACE_OK,"非空索引应返回 OK");
     CHECK(count == 1 && max_name == 2,
           "非空索引应得 N=1 M=2，实得 %lld/%u", (long long)count, max_name);
     CHECK(kvspaceMkindex(kv, "/desc/child/") == KVSPACE_OK,"建 /desc/child/ 失败");
+    CHECK(kvspaceResolveOffset(kv, "/desc/", NULL, &off) == KVSPACE_MISSING, "前缀没有独立值");
+    CHECK(kvspaceFree(kv, "/desc/", NULL) == KVSPACE_MISSING, "前缀没有可释放的键值");
+    CHECK(kvspaceListlen(kv, "/desc/child", &count, &max_name) == KVSPACE_MISSING, "目录不产生同名普通值");
     CHECK(kvspaceListlen(kv, "/desc/", &count, &max_name) ==
               KVSPACE_OK,"有后代但无根值的 /desc/ 应返回 OK（index 形态可由后代产生）");
     CHECK(count == 1 && max_name == 6,
@@ -158,11 +161,11 @@ static void test_existence_three_states(void *kv) {
     CHECK(kvspaceListlen(kv, "/desc", &count, &max_name) ==
               KVSPACE_MISSING,
           "非索引形态 /desc 自己没有根值 → MISSING（「有后代即存在」只管 index 形态）");
-    CHECK(kvspaceRealloc(kv, "/only/x", 4, 0, &off) == KVSPACE_OK,"建 /only/x 失败");
+    CHECK(kvspaceRealloc(kv, "/only/x", NULL, 4, 0, &off) == KVSPACE_OK,"建 /only/x 失败");
     CHECK(kvspaceListlen(kv, "/only", &count, &max_name) ==
               KVSPACE_MISSING,
           "只有后代的 /only（无根值）应返回 MISSING");
-    CHECK(kvspaceRealloc(kv, "/only", 4, 0, &off) == KVSPACE_OK,"给 /only 补根值失败");
+    CHECK(kvspaceRealloc(kv, "/only", NULL, 4, 0, &off) == KVSPACE_OK,"给 /only 补根值失败");
     CHECK(kvspaceListlen(kv, "/only", &count, &max_name) ==
               KVSPACE_NOT_INDEX,
           "补上根值后 /only 应翻转为 NOT_INDEX（存在但不是索引）");
@@ -171,11 +174,11 @@ static void test_copy_and_delete(void *kv) {
     uint64_t off = 0;
     int64_t count_for_root = 0;
     uint32_t max_for_root = 0;
-    CHECK(kvspaceRealloc(kv, "/cp/src", 4, 0, &off) == KVSPACE_OK,"建 /cp/src 失败");
+    CHECK(kvspaceRealloc(kv, "/cp/src", NULL, 4, 0, &off) == KVSPACE_OK,"建 /cp/src 失败");
     CHECK(kvspaceCp(kv, "/cp/src", "/cp/dst") == KVSPACE_OK,"kvspaceCp 失败");
     CHECK(kvspaceResolveOffset(kv, "/cp/dst", NULL, &off) == KVSPACE_OK,"cp 之后目标不存在");
     CHECK(kvspaceMkindex(kv, "/cd/src/") == KVSPACE_OK,"建 /cd/src/ 失败");
-    CHECK(kvspaceRealloc(kv, "/cd/src/m", 2, 0, &off) == KVSPACE_OK,"建 /cd/src/m 失败");
+    CHECK(kvspaceRealloc(kv, "/cd/src/m", NULL, 2, 0, &off) == KVSPACE_OK,"建 /cd/src/m 失败");
     CHECK(kvspaceCpdir(kv, "/cd/src/", "/cd/dst/") == KVSPACE_OK,"kvspaceCpdir 失败");
     CHECK(kvspaceResolveOffset(kv, "/cd/dst/m", NULL, &off) == KVSPACE_OK,"cpdir 之后子项不存在");
     CHECK(kvspaceDeltree(kv, "/cd/src/") == KVSPACE_OK,"kvspaceDeltree 失败");
@@ -204,7 +207,7 @@ int main(void) {
     test_existence_three_states(kv);
     test_copy_and_delete(kv);
     kvspaceClose(kv);
-    static const char *const suffixes[] = {"", ".sbo.head", ".sbo.data", ".retirement"};
+    static const char *const suffixes[] = {"", ".values.head", ".values.body"};
     for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0]; i++) {
         char path[256];
         snprintf(path, sizeof path, "/tmp/kvspace_storage_shm_%ld.shm%s",

@@ -9,7 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "test_public_io.h"
-#define SBO_DATA_SIZE (8UL * 64 * 64 * 64 * 64)
+#define VALUE_REGION_SIZE (8UL * 64 * 64 * 64 * 64)
 #define ART_SLAB_INIT (64UL * 1024 * 1024)
 #define GROW_KEYS 16000
 #define GROW_KEY_LEN 600
@@ -66,10 +66,10 @@ static int check_keys(kvspace_t *kv, int step) {
 }
 static void t_layout(const char *db, const char *head, const char *data) {
   printf("[layout] three files created, sizes, basic set/get\n");
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open failed");
   CHECK(fsize(head) > 0, "head file missing");
-  CHECK(fsize(data) == (off_t)SBO_DATA_SIZE, "data file size %ld",
+  CHECK(fsize(data) == (off_t)VALUE_REGION_SIZE, "data file size %ld",
         (long)fsize(data));
   off_t main_sz = fsize(db);
   CHECK(main_sz > (off_t)ART_SLAB_INIT && main_sz < (off_t)ART_SLAB_INIT + 4096,
@@ -83,8 +83,8 @@ static void t_bad_size(const char *dir) {
          "created\n");
   char p[512], head[600], data[600];
   snprintf(p, sizeof p, "%s/bad", dir);
-  snprintf(head, sizeof head, "%s.sbo.head", p);
-  snprintf(data, sizeof data, "%s.sbo.data", p);
+  snprintf(head, sizeof head, "%s.values.head", p);
+  snprintf(data, sizeof data, "%s.values.body", p);
   CHECK(t_open(p, 16) == NULL,
         "16 accepted");
   CHECK(t_open(p, 8 * 64 * 3) == NULL, "8*64*3 accepted");
@@ -100,13 +100,13 @@ static void t_bad_magic(const char *dir) {
   static const char junk[4096] = "not-a-store";
   CHECK(write(fd, junk, sizeof junk) == (ssize_t)sizeof junk, "write stub");
   close(fd);
-  CHECK(t_open(p, SBO_DATA_SIZE) == NULL, "junk file accepted");
+  CHECK(t_open(p, VALUE_REGION_SIZE) == NULL, "junk file accepted");
   unlink(p);
 }
 static void t_grow_and_reopen(const char *db) {
   printf("[grow] %d keys force ART slab growth, then verify across reopen\n",
          GROW_KEYS);
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open failed");
   off_t before = fsize(db);
   int set_fail = fill_keys(kv);
@@ -132,9 +132,12 @@ static void t_cross_process(const char *dir) {
   printf("[xproc] one process grows, another syncs and reads the grown area\n");
   char db[512];
   snprintf(db, sizeof db, "%s/xp", dir);
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open failed");
   CHECK(set_int32(kv, "/seed", 1) == 0, "seed");
+  kvspace_anchor_t anchor;
+  CHECK(kvspaceMkindex(kv, "/old/") == KVSPACE_OK, "create before growth");
+  CHECK(kvspaceAnchorOf(kv, "/old/", &anchor) == KVSPACE_OK, "anchor before growth");
   int to_child[2], to_parent[2];
   REQUIRE(pipe(to_child) == 0 && pipe(to_parent) == 0, "pipe");
   pid_t pid = fork();
@@ -142,7 +145,7 @@ static void t_cross_process(const char *dir) {
   if (pid == 0) {
     close(to_child[1]);
     close(to_parent[0]);
-    kvspace_t *ckv = t_open(db, SBO_DATA_SIZE);
+    kvspace_t *ckv = t_open(db, VALUE_REGION_SIZE);
     if (!ckv)
       _exit(10);
     if (get_int32(ckv, "/seed") != 1)
@@ -152,6 +155,11 @@ static void t_cross_process(const char *dir) {
       _exit(12);
     if (read(to_child[0], &c, 1) != 1)
       _exit(13);
+    uint64_t offset;
+    if (kvspaceRealloc(ckv, "resumed", &anchor, 16, 0, &offset) ||
+        kvspaceFree(ckv, "resumed", &anchor) ||
+        kvspaceRealloc(ckv, "resumed", &anchor, 8, 0, &offset))
+      _exit(17);
     char key[GROW_KEY_LEN + 8];
     key_of(key, sizeof key, GROW_KEYS - 1);
     if (get_int32(ckv, key) != GROW_KEYS - 1)
@@ -179,8 +187,44 @@ static void t_cross_process(const char *dir) {
         "child exit status %d (signal %d)",
         WIFEXITED(status) ? WEXITSTATUS(status) : -1,
         WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+  CHECK(kvspaceFree(kv, "/old/resumed", NULL) == KVSPACE_OK, "anchored write after growth");
   CHECK(get_int32(kv, "/from-child") == 99, "parent sees child's write");
   t_close(kv);
+}
+static void test_immediate_reuse(const char *directory) {
+  char path[512];
+  snprintf(path, sizeof path, "%s/reuse", directory);
+  void *writer = t_open(path, 512);
+  void *reader = t_open(path, 512);
+  REQUIRE(writer && reader, "open reuse handles");
+  uint64_t original, offset;
+  kvspace_anchor_t anchor;
+  CHECK(kvspaceMkindex(writer, "/frame/") == KVSPACE_OK, "create frame");
+  CHECK(kvspaceResolveOffset(reader, "/frame/", NULL, &offset) == KVSPACE_OK, "directory has a value");
+  CHECK(kvspaceAnchorOf(reader, "/frame/", &anchor) == KVSPACE_OK, "frame anchor");
+  CHECK(kvspaceRealloc(writer, "x", &anchor, 480, 0, &original) == KVSPACE_OK && original == 0,
+        "fill remaining space at offset zero");
+  CHECK(kvspaceResolveOffset(reader, "x", &anchor, &offset) == KVSPACE_OK && offset == original,
+        "resolve frame member");
+  CHECK(kvspaceDeltree(writer, "/frame/") == KVSPACE_OK, "remove frame and its member");
+  CHECK(kvspaceRealloc(writer, "/marker", NULL, 0, 0, &offset) == KVSPACE_OK, "reuse directory space");
+  CHECK(kvspaceRealloc(writer, "/new", NULL, 480, 0, &offset) == KVSPACE_OK && offset == original,
+        "reuse member before next reader call");
+  CHECK(kvspaceResolveOffset(reader, "x", &anchor, &offset) == KVSPACE_MISSING, "member removed");
+  CHECK(kvspaceResolveOffset(reader, "/frame/", NULL, &offset) == KVSPACE_MISSING, "directory removed");
+  CHECK(kvspaceRealloc(writer, "/failed", NULL, 0, 0, &offset) == KVSPACE_BACKEND, "full store");
+  CHECK(kvspaceResolveOffset(reader, "/failed", NULL, &offset) == KVSPACE_MISSING, "no key without value");
+  CHECK(kvspaceFree(reader, "/new", NULL) == KVSPACE_OK, "delete from another connection");
+  CHECK(kvspaceRealloc(reader, "/next", NULL, 480, 0, &offset) == KVSPACE_OK && offset == original, "single reuse");
+  CHECK(kvspaceDeltree(writer, "/") == KVSPACE_OK, "empty store");
+  CHECK(kvspaceRealloc(writer, "/grow", NULL, 8, 0, &original) == KVSPACE_OK, "create small value");
+  CHECK(kvspaceResolveOffset(reader, "/grow", NULL, &offset) == KVSPACE_OK && offset == original, "resolve small value");
+  CHECK(kvspaceRealloc(writer, "/grow", NULL, 488, 0, &offset) == KVSPACE_BACKEND, "replacement cannot fit");
+  CHECK(kvspaceResolveOffset(reader, "/grow", NULL, &offset) == KVSPACE_OK && offset == original, "retain original pair");
+  CHECK(kvspaceRealloc(writer, "/grow", NULL, 472, 0, &offset) == KVSPACE_OK && offset != original, "replace value");
+  CHECK(kvspaceRealloc(writer, "/other", NULL, 8, 0, &offset) == KVSPACE_OK && offset == original, "reuse replaced space");
+  t_close(reader);
+  t_close(writer);
 }
 int main(int argc, char **argv) {
   char tmpl[] = "/tmp/kvspace-split-XXXXXX";
@@ -191,13 +235,14 @@ int main(int argc, char **argv) {
   }
   char db[512], head[600], data[600];
   snprintf(db, sizeof db, "%s/db", dir);
-  snprintf(head, sizeof head, "%s.sbo.head", db);
-  snprintf(data, sizeof data, "%s.sbo.data", db);
+  snprintf(head, sizeof head, "%s.values.head", db);
+  snprintf(data, sizeof data, "%s.values.body", db);
   t_layout(db, head, data);
   t_bad_size(dir);
   t_bad_magic(dir);
   t_grow_and_reopen(db);
   t_cross_process(dir);
+  test_immediate_reuse(dir);
   if (argc <= 1) {
     char cmd[700];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);

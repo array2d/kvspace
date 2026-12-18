@@ -27,7 +27,7 @@ extern "C" {
         anchor: *const KvspaceAnchor,
         out_value_offset: *mut u64,
     ) -> c_int;
-    fn kvspaceFree(h: *mut c_void, key: *const c_char) -> c_int;
+    fn kvspaceFree(h: *mut c_void, key: *const c_char, anchor: *const KvspaceAnchor) -> c_int;
 
     fn kvspaceCp(
         h: *mut c_void,
@@ -341,7 +341,7 @@ fn main() {
             }
 
             for k in tail {
-                let rc = unsafe { kvspaceFree(kv, cs(k)) };
+                let rc = unsafe { kvspaceFree(kv, cs(k), std::ptr::null()) };
                 if rc != 0 && rc != KVSPACE_MISSING {
                     fail_op(rc, &format!("del {}", k));
                 }

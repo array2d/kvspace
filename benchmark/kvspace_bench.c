@@ -52,7 +52,7 @@ static uint64_t pct(const double *sorted, size_t n, double q) {
 }
 static void store_clear(const char *dsn) {
     static const char *const suffixes[] = {
-        "", ".sbo.data", ".sbo.head", ".retirement",
+        "", ".values.body", ".values.head",
     };
     if (strncmp(dsn, "shm://", 6) != 0)
         return;
@@ -77,7 +77,7 @@ static void suite_q1(void) {
     }
     uint64_t off = 0;
     uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    if (kvspaceRealloc(h, "/bench/k", 8, 0, &off) != 0) {
+    if (kvspaceRealloc(h, "/bench/k", NULL, 8, 0, &off) != 0) {
         emit_skipped("kvspace", "write-8B", "p50", "realloc failed");
         kvspaceClose(h);
         return;
@@ -122,7 +122,7 @@ static void suite_q2(void) {
     }
     char key[64];
     uint64_t off_before = 0;
-    if (kvspaceRealloc(h, "/bench/probe", 8, 0, &off_before) != 0) {
+    if (kvspaceRealloc(h, "/bench/probe", NULL, 8, 0, &off_before) != 0) {
         emit_skipped("kvspace", "address-stable-after-grow", "correct",
                      "probe realloc failed");
         kvspaceClose(h);
@@ -134,7 +134,7 @@ static void suite_q2(void) {
     for (int i = 0; i < Q2_FILL_KEYS; i++) {
         uint64_t o = 0;
         snprintf(key, sizeof key, "/bench/fill%06d", i);
-        if (kvspaceRealloc(h, key, Q2_FILL_BYTES, 0, &o) != 0)
+        if (kvspaceRealloc(h, key, NULL, Q2_FILL_BYTES, 0, &o) != 0)
             break;
         uint8_t *b = kvspaceXvalueInProcessAddress(h);
         if (b)
@@ -170,8 +170,8 @@ static void *q3_thread(void *arg) {
     for (int i = 0; i < w->iters; i++) {
         uint64_t off = 0;
         snprintf(key, sizeof key, "%se%06d", dir, i);
-            if (kvspaceRealloc(h, key, 64, 0, &off) == 0)
-            kvspaceFree(h, key);
+            if (kvspaceRealloc(h, key, NULL, 64, 0, &off) == 0)
+            kvspaceFree(h, key, NULL);
     }
     w->elapsed_ns = (uint64_t)(now_ns() - t0);
     kvspaceClose(h);
@@ -224,7 +224,7 @@ static void suite_q4(void) {
         for (int i = 0; i < Q4_KEYS; i++) {
             uint64_t off = 0;
             snprintf(key, sizeof key, "/bench/recover%04d", i);
-            if (kvspaceRealloc(h, key, 8, 0, &off) != 0)
+            if (kvspaceRealloc(h, key, NULL, 8, 0, &off) != 0)
                 _exit(3);
             uint8_t *b = kvspaceXvalueInProcessAddress(h);
             int64_t marker = i;

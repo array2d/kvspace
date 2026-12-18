@@ -32,7 +32,7 @@ int main(void) {
     int rc = kvspaceMkindex(h, "/d/");
     CHECK(rc == KVSPACE_OK,"mkindex /d/ rc=%d", rc);
     uint64_t off = 0;
-    rc = kvspaceRealloc(h, "/d/x", 8, 0, &off);
+    rc = kvspaceRealloc(h, "/d/x", NULL, 8, 0, &off);
     CHECK(rc == KVSPACE_OK,"realloc /d/x rc=%d", rc);
     uint8_t *base = kvspaceXvalueInProcessAddress(h);
     CHECK(base != NULL, "in-process address must not be NULL for shm");
@@ -65,7 +65,7 @@ int main(void) {
                                            "/d/e"};
     for (size_t i = 0; i < sizeof siblings / sizeof siblings[0]; i++) {
         uint64_t sibling_off = 0;
-        rc = kvspaceRealloc(h, siblings[i], 1, 0, &sibling_off);
+        rc = kvspaceRealloc(h, siblings[i], NULL, 1, 0, &sibling_off);
         CHECK(rc == KVSPACE_OK,"realloc %s rc=%d", siblings[i], rc);
     }
     int64_t child_count = 0;
