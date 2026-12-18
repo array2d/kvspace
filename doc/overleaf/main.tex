@@ -43,10 +43,11 @@ When a process recreates a group of named objects, which part of an earlier look
 \input{sections/09-case-study}
 \raggedbottom
 \input{sections/10-related}
-\balance
 \input{sections/11-conclusion}
+\clearpage
+\balance
 
-\begin{thebibliography}{12}
+\begin{thebibliography}{15}
 \raggedright
 \bibitem{art}
 Viktor Leis, Alfons Kemper, and Thomas Neumann. 2013.
@@ -75,6 +76,22 @@ Maged M. Michael. 2004.
 
 \bibitem{relative}
 Linux man-pages project. \href{https://man7.org/linux/man-pages/man2/openat.2.html}{\emph{openat(2)}}. Rationale for directory file descriptors.
+
+\bibitem{dcache}
+Linux kernel contributors. 2024.
+\href{https://github.com/torvalds/linux/blob/v6.8/Documentation/filesystems/path-lookup.rst}{\emph{Pathname lookup}}. Linux 6.8, sections on the dcache and component lookup.
+
+\bibitem{htree}
+Linux kernel contributors. 2024.
+\href{https://github.com/torvalds/linux/blob/v6.8/Documentation/filesystems/ext4/directory.rst}{\emph{ext4 directory entries and hash tree directories}}. Linux 6.8. See also \href{https://github.com/torvalds/linux/blob/v6.8/fs/ext4/namei.c}{\sourcepath{ext4_dx_find_entry}}.
+
+\bibitem{tmpfs}
+Linux kernel contributors. 2024.
+\href{https://github.com/torvalds/linux/blob/v6.8/mm/shmem.c}{\emph{Shared memory and tmpfs implementation}}. Linux 6.8. See \sourcepath{shmem_mknod}, \sourcepath{shmem_unlink} and \href{https://github.com/torvalds/linux/blob/v6.8/fs/libfs.c}{\sourcepath{offset_readdir}}.
+
+\bibitem{xfs}
+Linux kernel contributors. 2024.
+\href{https://github.com/torvalds/linux/blob/v6.8/fs/xfs/libxfs/xfs_da_format.h}{\emph{XFS directory formats}} and \href{https://github.com/torvalds/linux/blob/v6.8/fs/xfs/libxfs/xfs_dir2_leaf.c}{\emph{directory leaf lookup}}. Linux 6.8.
 
 \bibitem{concurrent}
 Viktor Leis, Florian Scheibner, Alfons Kemper, and Thomas Neumann. 2016.

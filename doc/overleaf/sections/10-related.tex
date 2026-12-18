@@ -4,8 +4,13 @@
 \paragraph{Relative addresses.}
 Boost.Interprocess provides \sourcepath{offset_ptr} for objects mapped at different virtual addresses~\cite{boost}. It records a displacement relative to the pointer object. KVSpace measures a value displacement from a designated region base. That choice lets a client transmit the number independently of the address of the field holding it, provided the application keeps that exact allocation live through the receiver’s last access.
 
-\paragraph{Directory-relative lookup.}
-On Linux a directory file descriptor supplies a starting point for \texttt{openat}~\cite{relative}. The descriptor remains associated with the opened directory across a rename. A KVSpace anchor identifies a retained path endpoint. Deletion and recreation at that name expose the new bindings to the old anchor. The store offers no rename operation or reference to a specific directory incarnation. An inode number alone also omits the mount and directory entry that a filesystem traversal uses.
+\paragraph{Directory identity and lookup.}
+A Linux directory file descriptor anchors \texttt{openat} to an opened directory across renames~\cite{relative}. Removing the directory and creating another at its former name leaves the descriptor associated with the original object. An anchor in the revisions measured here follows the retained path endpoint and can see new bindings at the same name. KVSpace offers no rename operation.
+
+Table~\ref{table:directories} separates the Linux virtual filesystem's cache from directory organization. A dcache hit can satisfy a component lookup before the filesystem searches its own index~\cite{dcache}. On tmpfs the kernel retains the live name entries themselves and uses a separate iteration position for each~\cite{tmpfs}. This matters for a shallow listing over a deep tree. In KVSpace a call that emits only \texttt{42/} can still lock nodes below \texttt{42/}.
+
+\paragraph{Indexing names in memory.}
+XFS adapts its directory representation to size~\cite{xfs}. An indexed ext4 directory uses its HTree to select blocks by hash~\cite{htree}. For KVSpace the corresponding design question is how many cache lines and dependent loads a lookup needs after it reaches a parent. A caller can retain the parent coordinate while the representation of the children changes. Any such optimization must preserve component boundaries and verify the complete member name before returning a value offset.
 
 \paragraph{Adaptive indexes.}
 Leis, Kemper, and Neumann adapt radix node sizes to local fan-out and compress common prefixes~\cite{art}. KVSpace uses the four node capacities and adds an externally reusable directory coordinate. It retains old nodes as forwarding locations. Optimistic lock coupling and read-optimized write exclusion address concurrent traversal of adaptive indexes~\cite{concurrent}. Here an application may also retain a starting point across calls and bypass an ancestor that a concurrent operation is deleting. We pay for that choice with persistent index space and locks on physical subtrees.

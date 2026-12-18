@@ -29,8 +29,26 @@ Value offset & Exclude deletion, replacement, and conflicting writes from lookup
 \end{tabular}
 \end{table}
 
-\paragraph{A name can be finer than a file.}
-One might give each field a separate file or put a private table of byte positions in a shared segment. KVSpace packages a common directory with the segment. A small counter and a large array can occupy separate allocations under a shared prefix. The library runs inside each process. The lookup returns an offset without transporting the payload through a server.
+\paragraph{A tree in shared memory.}
+KVSpace gives processes a common namespace over memory they already map. A lookup in \texttt{/agent/42/} selects a direct member such as \texttt{step}. Listing \texttt{/agent/} returns \texttt{42/} once, regardless of how many names lie below it. These boundaries belong to the namespace. A compressed radix edge can span several components in the measured implementation. After lookup the process reads or writes the record at its local address. No per-member file open, payload transfer or durability protocol is required.
+
+\begin{table*}[t]
+\caption{Directory mechanisms in Linux 6.8 and the measured KVSpace implementation, ordered by name. The Linux directory entry cache (dcache) serves all three filesystems. The rows compare design choices at different layers.}
+\label{table:directories}
+\centering\small
+\renewcommand{\arraystretch}{1.13}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.155\textwidth}>{\raggedright\arraybackslash}p{.37\textwidth}>{\raggedright\arraybackslash}p{.425\textwidth}@{}}
+\toprule
+Mechanism & How a component is found & Consequence for a memory-resident directory \\
+\midrule
+dcache~\cite{dcache} & A parent dentry and a component name identify a cached result, including a possible miss. & Starting at a known parent saves an ancestor walk. An absence cached there must be invalidated on creation. \\
+ext4 HTree~\cite{htree} & A name hash routes lookup to candidate leaf blocks. Matching names resolves collisions. & A compact selector can narrow the search, but the directory must still distinguish different names with the same hash. \\
+KVSpace~\cite{kvspace} & A root or an anchor starts a bytewise walk to a binding in the shared tree. & The result is a record offset. Enumerating direct members can still visit retained paths that have lost their bindings. \\
+tmpfs~\cite{tmpfs} & The filesystem pins live dentries and tracks per-directory positions for enumeration. & A directory can enumerate its own entries without visiting the contents of child directories. \\
+XFS~\cite{xfs} & Small directories fit in the inode. Larger formats add a hash index whose entries point to name records. & A small directory can keep its entries close to the parent and add an auxiliary index as it grows. \\
+\bottomrule
+\end{tabular}
+\end{table*}
 
 \paragraph{Trust and synchronization.}
 All participants must agree on the layout, byte order, and synchronization rules. Distinct paths can share index nodes. The library coordinates index operations. Clients protect each value through its last use. A process with access to the mapping can overwrite another process's data. Names provide organization and lookup. They do not enforce access control. We assume trusted clients and external synchronization of value lifetimes and conflicting accesses. Table~\ref{table:references} summarizes what a client can retain.

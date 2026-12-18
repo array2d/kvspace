@@ -9,6 +9,8 @@ We built three revisions of the same library~\cite{kvspace} with GCC 11.4 and \t
 
 The primary experiments ran on one Intel Core i9-9900KF with 64~GiB of memory, Ubuntu 22.04.5, Linux 6.8 and 4~KiB pages. We used the memory-backed filesystem at \texttt{/dev/shm}, the default sparse Body and a monotonic clock. We pinned a single worker to logical processor 5, the two processes to processors 2 and 3, and concurrent threads to distinct cores starting at processor 2. We did not isolate these cores. We report medians of run means or aggregate throughput per run. These summaries describe the observed machine and do not estimate per-call tail latency.
 
+The files in \texttt{/dev/shm} provide shared mappings. Resolving a KVSpace member inside a mapping does not open a tmpfs file for that member. Table~\ref{table:directories} compares mechanisms from Linux source and documentation. Our timings do not isolate dcache hits or measure native tmpfs, ext4 or XFS directory operations.
+
 \subsection{What survives movement?}
 \label{section:trace}
 
