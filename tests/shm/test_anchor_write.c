@@ -41,7 +41,7 @@ static void promote(void *store, const char *directory, const kvspace_anchor_t *
         assert(kvspaceFree(store, suffix, anchor) == KVSPACE_MISSING);
     }
 }
-static int entered[2], resume_writer[2], contended[2];
+static int entered[2], resume_operation[2], contended[2];
 static atomic_bool observed_contention;
 static kvspace_anchor_t directory_anchor;
 
@@ -52,13 +52,17 @@ static void wait_event(int channel[2]) {
     char event;
     assert(read(channel[0], &event, 1) == 1 && event == '!');
 }
-static void pause_resize(const char *key) {
+static _Atomic(const char *) paused_key;
+static void pause_operation(const char *key) {
     if (!key) {
         if (!atomic_exchange(&observed_contention, true))
             signal_event(contended);
-    } else if (!strcmp(key, "4")) {
+        return;
+    }
+    const char *target = atomic_load(&paused_key);
+    if (target && !strcmp(key, target) && atomic_exchange(&paused_key, NULL)) {
         signal_event(entered);
-        wait_event(resume_writer);
+        wait_event(resume_operation);
     }
 }
 static void *resize_member(void *store) {
@@ -76,14 +80,72 @@ static void *delete_parent(void *store) {
     assert(!kvspaceDeltree(store, "/1/2/"));
     return NULL;
 }
+static void *list_members(void *store) {
+    int64_t count;
+    uint32_t maximum;
+    assert(!kvspaceListlen(store, "/1/2/3/", &count, &maximum) && count == 2 && maximum == 1);
+    return NULL;
+}
+static void verify_shared_readers(void *store) {
+    pthread_t reader, writer;
+    atomic_store(&observed_contention, false);
+    atomic_store(&paused_key, "/1/2/3/");
+    kvspaceTestIndexOperationProbe(pause_operation);
+    assert(!pthread_create(&reader, NULL, list_members, store));
+    wait_event(entered);
+    char names[4];
+    uint32_t length, count;
+    assert(!kvspaceList(store, "/1/2/3/", names, sizeof names, &length, &count, NULL));
+    assert(count == 2 && length == 4);
+    resolve_member(store);
+    assert(!kvspaceCp(store, "/1/2/3/4", "/copied"));
+    assert(!kvspaceCpdir(store, "/1/2/3/", "/copied-tree/"));
+    assert(!pthread_create(&writer, NULL, resize_member, store));
+    wait_event(contended);
+    signal_event(resume_operation);
+    assert(!pthread_join(reader, NULL) && !pthread_join(writer, NULL));
+    kvspaceTestIndexOperationProbe(NULL);
+    assert(!kvspaceCp(store, "/1/2/3/4", "/1/2/3/4"));
+    assert(!kvspaceCpdir(store, "/1/2/3/", "/1/2/30/"));
+    uint64_t offset;
+    assert(!kvspaceResolveOffset(store, "/1/2/30/4", NULL, &offset));
+}
+static void verify_owner_exit(void *store, const char *address, bool reading) {
+    uint64_t offset;
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        kvspaceClose(store);
+        void *other = kvspaceConnect(address);
+        assert(other);
+        atomic_store(&paused_key, reading ? "/1/2/3/" : "4");
+        kvspaceTestIndexOperationProbe(pause_operation);
+        if (reading)
+            list_members(other);
+        else
+            resize_member(other);
+        _exit(1);
+    }
+    wait_event(entered);
+    if (reading)
+        list_members(store);
+    else
+        assert(!kvspaceRealloc(store, "5", &directory_anchor, 16, 0, &offset));
+    assert(!kill(child, SIGKILL));
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFSIGNALED(status));
+    assert(!kvspaceRealloc(store, "/1/2/3/4", NULL, 32, 0, &offset));
+    verify_member(store, "/1/2/3/", &directory_anchor, "4", KVSPACE_OK, offset);
+}
 static void verify_parallel_access(void *store, const char *address) {
     uint64_t offset;
     assert(!kvspaceMkindex(store, "/1/2/3/"));
     assert(!kvspaceAnchorOf(store, "/1/2/3/", &directory_anchor));
     assert(!kvspaceRealloc(store, "4", &directory_anchor, 16, 0, &offset));
     assert(!kvspaceRealloc(store, "5", &directory_anchor, 16, 0, &offset));
-    assert(!pipe(entered) && !pipe(resume_writer) && !pipe(contended));
-    kvspaceTestIndexOperationProbe(pause_resize);
+    assert(!pipe(entered) && !pipe(resume_operation) && !pipe(contended));
+    atomic_store(&paused_key, "4");
+    kvspaceTestIndexOperationProbe(pause_operation);
     pthread_t writer, deleting;
     assert(!pthread_create(&writer, NULL, resize_member, store));
     wait_event(entered);
@@ -92,40 +154,28 @@ static void verify_parallel_access(void *store, const char *address) {
     pthread_t reader;
     assert(!pthread_create(&reader, NULL, resolve_member, store));
     wait_event(contended);
-    signal_event(resume_writer);
+    signal_event(resume_operation);
     assert(!pthread_join(writer, NULL) && !pthread_join(reader, NULL));
     atomic_store(&observed_contention, false);
+    atomic_store(&paused_key, "4");
     assert(!pthread_create(&writer, NULL, resize_member, store));
     wait_event(entered);
     assert(!pthread_create(&deleting, NULL, delete_parent, store));
     wait_event(contended);
     assert(!kvspaceRealloc(store, "/unrelated", NULL, 8, 0, &offset));
-    signal_event(resume_writer);
+    signal_event(resume_operation);
     assert(!pthread_join(writer, NULL) && !pthread_join(deleting, NULL));
     verify_member(store, "/1/2/3/", &directory_anchor, "4", KVSPACE_MISSING, 0);
     verify_member(store, "/1/2/3/", &directory_anchor, "5", KVSPACE_MISSING, 0);
     kvspaceTestIndexOperationProbe(NULL);
     assert(!kvspaceRealloc(store, "4", &directory_anchor, 16, 0, &offset));
-    pid_t child = fork();
-    assert(child >= 0);
-    if (!child) {
-        kvspaceClose(store);
-        void *other = kvspaceConnect(address);
-        assert(other);
-        kvspaceTestIndexOperationProbe(pause_resize);
-        resize_member(other);
-        _exit(1);
-    }
-    wait_event(entered);
-    assert(!kvspaceRealloc(store, "5", &directory_anchor, 16, 0, &offset));
-    assert(!kill(child, SIGKILL));
-    int status;
-    assert(waitpid(child, &status, 0) == child && WIFSIGNALED(status));
-    assert(!kvspaceRealloc(store, "/1/2/3/4", NULL, 32, 0, &offset));
-    verify_member(store, "/1/2/3/", &directory_anchor, "4", KVSPACE_OK, offset);
+    verify_owner_exit(store, address, false);
+    verify_shared_readers(store);
+    verify_owner_exit(store, address, true);
+    assert(!kvspaceDeltree(store, "/1/2/"));
     for (int side = 0; side < 2; side++) {
         close(entered[side]);
-        close(resume_writer[side]);
+        close(resume_operation[side]);
         close(contended[side]);
     }
 }

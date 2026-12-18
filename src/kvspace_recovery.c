@@ -96,18 +96,40 @@ static bool recovery_claim_alive(kvspace_t *store, uint32_t claim) {
     }
     return false;
 }
-void wait_for_owner(kvspace_t *store, uint32_t *owner) {
+static bool claim_reader(kvspace_t *store, unsigned index, uint32_t claim, bool recover) {
+    uint32_t *slot = &store->header->readers[index];
+    uint32_t holder = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (holder && (!recover || holder == claim || recovery_claim_alive(store, holder)))
+        return false;
+    return __atomic_compare_exchange_n(slot, &holder, claim, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+uint64_t reserve_reader(kvspace_t *store, uint32_t claim) {
+    for (bool recover = false;; recover = true) {
+        for (unsigned index = 0; index < INDEX_READER_COUNT; index++)
+            if (claim_reader(store, index, claim, recover))
+                return UINT64_C(1) << index;
+        sched_yield();
+    }
+}
+void release_reader(kvspace_t *store, uint64_t reader) {
+    __atomic_store_n(&store->header->readers[__builtin_ctzll(reader)], 0, __ATOMIC_RELEASE);
+}
+void wait_for_owner(kvspace_t *store, uint64_t *owners) {
+    uint64_t holder;
     for (unsigned attempt = 0; attempt < 256; attempt++) {
-        if (!__atomic_load_n(owner, __ATOMIC_ACQUIRE))
+        holder = __atomic_load_n(owners, __ATOMIC_ACQUIRE);
+        if (!holder)
             return;
         kvspace_cpu_relax();
     }
-    uint32_t holder = __atomic_load_n(owner, __ATOMIC_ACQUIRE);
-    if (!holder)
-        return;
-    if (holder != connection_claim(store) && !recovery_claim_alive(store, holder)) {
-        __atomic_compare_exchange_n(owner, &holder, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-        return;
+    uint32_t claim = connection_claim(store);
+    if (holder & INDEX_WRITER) {
+        if ((uint32_t)holder != claim && !recovery_claim_alive(store, (uint32_t)holder))
+            __atomic_compare_exchange_n(owners, &holder, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    } else if (claim && claim_reader(store, __builtin_ctzll(holder), claim, true)) {
+        uint64_t reader = holder & -holder;
+        __atomic_compare_exchange_n(owners, &holder, holder ^ reader, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        release_reader(store, reader);
     }
     sched_yield();
 }

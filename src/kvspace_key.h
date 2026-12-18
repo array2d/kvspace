@@ -15,7 +15,7 @@ typedef struct {
     uint16_t count;
     uint16_t path_depth;
     uint64_t value;
-    uint32_t owner, position;
+    uint64_t owners;
 } adaptive_radix_tree_header_t;
 #define ADAPTIVE_RADIX_TREE_VALUE_HAS(value) ((int)((value) & 1u))
 #define ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value) ((uint64_t)((value) >> 1))
@@ -50,8 +50,10 @@ _Static_assert(sizeof(adaptive_radix_tree_node4_t) <= ADAPTIVE_RADIX_TREE_BLOCK_
 typedef struct {
     kvspace_t *store;
     uint32_t claim;
-    uint32_t *blocked;
-    size_t count, capacity;
+    bool reading;
+    uint64_t reader;
+    uint64_t *blocked;
+    size_t count, capacity, shared_count;
     adaptive_radix_tree_header_t **held;
     adaptive_radix_tree_header_t *local[4];
 } index_locks_t;
@@ -71,6 +73,7 @@ extern void (*index_operation_probe)(const char *key);
 #endif
 void initialize_index(kvspace_t *store);
 void begin_index_operation(index_locks_t *locks, kvspace_t *store);
+void begin_index_read(index_locks_t *locks, kvspace_t *store);
 bool end_index_operation(index_locks_t *locks);
 enum separator_kind separator_at(const char *text, size_t index, size_t length);
 enum separator_kind ending_separator(const char *text, size_t length);

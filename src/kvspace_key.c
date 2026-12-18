@@ -27,14 +27,29 @@ void kvspaceTestIndexOperationProbe(void (*probe)(const char *key)) {
 void begin_index_operation(index_locks_t *locks, kvspace_t *store) {
     locks->store = store;
     locks->claim = connection_claim(store);
-    locks->count = 0;
+    locks->reading = false;
+    locks->reader = 0;
+    locks->count = locks->shared_count = 0;
     locks->capacity = sizeof locks->local / sizeof *locks->local;
     locks->held = locks->local;
     locks->blocked = NULL;
 }
+void begin_index_read(index_locks_t *locks, kvspace_t *store) {
+    begin_index_operation(locks, store);
+    locks->reading = true;
+    if (locks->claim)
+        locks->reader = reserve_reader(store, locks->claim);
+}
 bool end_index_operation(index_locks_t *locks) {
-    while (locks->count)
-        __atomic_store_n(&locks->held[--locks->count]->owner, 0, __ATOMIC_RELEASE);
+    for (size_t index = 0; index < locks->shared_count; index++) {
+        uint64_t *owners = &locks->held[index]->owners;
+        if (!(__atomic_load_n(owners, __ATOMIC_RELAXED) & INDEX_WRITER))
+            __atomic_fetch_and(owners, ~locks->reader, __ATOMIC_RELEASE);
+    }
+    while (locks->count > locks->shared_count)
+        __atomic_store_n(&locks->held[--locks->count]->owners, 0, __ATOMIC_RELEASE);
+    if (locks->reader)
+        release_reader(locks->store, locks->reader);
     if (locks->held != locks->local)
         free(locks->held);
     if (!locks->blocked)
@@ -47,35 +62,44 @@ bool end_index_operation(index_locks_t *locks) {
     return true;
 }
 static int restart_at(index_locks_t *locks, adaptive_radix_tree_header_t *node) {
-    locks->blocked = &node->owner;
+    locks->blocked = &node->owners;
     return KVSPACE_BACKEND;
 }
-static bool already_locked(index_locks_t *locks, adaptive_radix_tree_header_t *node, uint32_t owner) {
-    if (owner != locks->claim)
-        return false;
-    uint32_t index = __atomic_load_n(&node->position, __ATOMIC_RELAXED) - 1;
-    return index < locks->count && locks->held[index] == node;
+static bool already_locked(index_locks_t *locks, adaptive_radix_tree_header_t *node, uint64_t owners) {
+    size_t position = (owners & ~INDEX_WRITER) >> 32;
+    return (owners & INDEX_WRITER) && (uint32_t)owners == locks->claim &&
+           position < locks->count && locks->held[position] == node;
 }
 static int lock_node(index_locks_t *locks, adaptive_radix_tree_header_t *node) {
-    uint32_t owner = 0;
-    if (!__atomic_compare_exchange_n(&node->owner, &owner, locks->claim, false,
-                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-        return already_locked(locks, node, owner) ? KVSPACE_OK : restart_at(locks, node);
     if (locks->count == locks->capacity) {
         size_t capacity = locks->capacity * 2;
         adaptive_radix_tree_header_t **expanded = malloc(capacity * sizeof *expanded);
-        if (!expanded) {
-            __atomic_store_n(&node->owner, 0, __ATOMIC_RELEASE);
+        if (!expanded)
             return KVSPACE_BACKEND;
-        }
         memcpy(expanded, locks->held, locks->count * sizeof *expanded);
         if (locks->held != locks->local)
             free(locks->held);
         locks->held = expanded;
         locks->capacity = capacity;
     }
+    uint64_t owners = 0;
+    if (locks->reading) {
+        owners = __atomic_load_n(&node->owners, __ATOMIC_RELAXED);
+        do {
+            if (owners & INDEX_WRITER)
+                return restart_at(locks, node);
+        } while (!__atomic_compare_exchange_n(&node->owners, &owners, owners | locks->reader, false,
+                                               __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+        locks->shared_count++;
+    } else {
+        uint64_t writer = INDEX_WRITER | ((uint64_t)locks->count << 32) | locks->claim;
+        while (!__atomic_compare_exchange_n(&node->owners, &owners, writer, false,
+                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            if (owners != locks->reader)
+                return already_locked(locks, node, owners) ? KVSPACE_OK : restart_at(locks, node);
+        }
+    }
     locks->held[locks->count++] = node;
-    __atomic_store_n(&node->position, (uint32_t)locks->count, __ATOMIC_RELAXED);
     return KVSPACE_OK;
 }
 int separator_length(enum separator_kind kind) {
@@ -200,8 +224,8 @@ int64_t kvspaceTestArtAlignCheck(kvspace_t *store) {
 #endif
 static int extend_index(kvspace_t *store, uint64_t required) {
     kvspace_header_t *header = store->header;
-    uint32_t owner = 0;
-    while (!__atomic_compare_exchange_n(&header->growth_owner, &owner, connection_claim(store), false,
+    uint64_t owner = 0;
+    while (!__atomic_compare_exchange_n(&header->growth_owner, &owner, INDEX_WRITER | connection_claim(store), false,
                                          __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
         wait_for_owner(store, &header->growth_owner);
         owner = 0;
@@ -393,8 +417,8 @@ static inline __attribute__((always_inline)) int walk_key(
             int32_t *child = child_link(store, node, key[depth]);
             if (child) {
                 int32_t next = __atomic_load_n(child, __ATOMIC_ACQUIRE);
-                uint32_t owner = __atomic_load_n(&node->owner, __ATOMIC_ACQUIRE);
-                if (owner && (binding || !already_locked(locks, node, owner)))
+                uint64_t owners = __atomic_load_n(&node->owners, __ATOMIC_ACQUIRE);
+                if ((owners & INDEX_WRITER) && (binding || !already_locked(locks, node, owners)))
                     return restart_at(locks, node);
                 parent = node_id;
                 node_id = next;
@@ -405,7 +429,7 @@ static inline __attribute__((always_inline)) int walk_key(
         if (binding && shared == prefix && depth == length) {
             uint64_t value = adaptive_radix_tree_value_load(node);
             if (ADAPTIVE_RADIX_TREE_VALUE_HAS(value)) {
-                if (__atomic_load_n(&node->owner, __ATOMIC_ACQUIRE))
+                if (__atomic_load_n(&node->owners, __ATOMIC_ACQUIRE) & INDEX_WRITER)
                     return restart_at(locks, node);
                 *binding = value;
                 location->node = node;
@@ -413,7 +437,7 @@ static inline __attribute__((always_inline)) int walk_key(
             }
         }
         if (binding) {
-            begin_index_operation(locks, store);
+            begin_index_read(locks, store);
             if (!locks->claim)
                 return KVSPACE_BACKEND;
         }
@@ -983,11 +1007,12 @@ int locate_key(index_locks_t *locks, const char *key, int length, const kvspace_
 static int read_binding(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor,
                         uint64_t *offset, kvspace_anchor_t *directory) {
     index_locks_t locks;
-    locks.store = store;
-    locks.held = locks.local;
-    locks.count = 0;
     int status;
     do {
+        locks.store = store;
+        locks.held = locks.local;
+        locks.count = locks.shared_count = 0;
+        locks.reader = 0;
         locks.blocked = NULL;
         key_location_t location;
         uint64_t value;
@@ -1002,7 +1027,7 @@ static int read_binding(kvspace_t *store, const char *key, int length, const kvs
                 *offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value);
             }
         }
-    } while (end_index_operation(&locks));
+    } while ((locks.reader || locks.blocked) && end_index_operation(&locks));
     return status;
 }
 #ifdef RECOVERY_TEST_HOOKS
@@ -1061,13 +1086,17 @@ static int read_directory(kvspace_t *store, const char *key, directory_listing_t
     index_locks_t locks;
     int status;
     do {
-        begin_index_operation(&locks, store);
+        begin_index_read(&locks, store);
         char buffer[1024];
         int position;
         key_location_t location;
         status = lock_prefix(&locks, key, length, buffer, &position, &location);
         if (status)
             continue;
+#ifdef RECOVERY_TEST_HOOKS
+        if (index_operation_probe)
+            index_operation_probe(key);
+#endif
         bool bound = location.node && ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(location.node));
         if (!storage_is_index_key(key)) {
             status = bound ? KVSPACE_NOT_INDEX : KVSPACE_MISSING;

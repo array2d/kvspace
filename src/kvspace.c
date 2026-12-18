@@ -280,6 +280,7 @@ static int copy_key_locked(index_locks_t *locks, const char *source, int source_
     uint64_t value = location.node ? adaptive_radix_tree_value_load(location.node) : 0;
     if (!ADAPTIVE_RADIX_TREE_VALUE_HAS(value))
         return KVSPACE_MISSING;
+    locks->reading = false;
     status = locate_key(locks, destination, destination_length, NULL, &location);
     return status ? status : copy_binding(locks, ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value),
                                            &location, destination, destination_length);
@@ -290,6 +291,7 @@ static int copy_tree_locked(index_locks_t *locks, const char *source, const char
     int status = visit_subtree_locked(locks, &visit);
     if (status)
         return status;
+    locks->reading = false;
     char target[1024];
     memcpy(target, destination, destination_length);
     for (int32_t index = 0; index < keys->count; index++) {
@@ -409,7 +411,7 @@ KVSPACE_PUBLIC int kvspaceCp(void *handle, const char *source, const char *desti
     index_locks_t locks;
     int status;
     do {
-        begin_index_operation(&locks, handle);
+        begin_index_read(&locks, handle);
         status = copy_key_locked(&locks, source, source_length, destination, destination_length);
     } while (end_index_operation(&locks));
     return status;
@@ -454,7 +456,7 @@ KVSPACE_PUBLIC int kvspaceCpdir(void *handle, const char *source, const char *de
     index_locks_t locks;
     int status;
     do {
-        begin_index_operation(&locks, handle);
+        begin_index_read(&locks, handle);
         keyscan_t keys = {0};
         status = copy_tree_locked(&locks, source, destination, source_length, destination_length, &keys);
         keyscan_free(&keys);

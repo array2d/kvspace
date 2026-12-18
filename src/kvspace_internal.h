@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 typedef struct kvspace kvspace_t;
-#define KVSPACE_MAGIC "kvspace-nodes"
+#define KVSPACE_MAGIC "kvspace-shared"
 #define ADAPTIVE_RADIX_TREE_PREFIX_MAX 10
 #define ADAPTIVE_RADIX_TREE_BLOCK_SIZE 112
 #define ADAPTIVE_RADIX_TREE_SLAB_INITIAL (64UL * 1024 * 1024)
@@ -17,6 +17,8 @@ typedef struct kvspace kvspace_t;
 #define VALUE_REGION_SIZE (1ULL << 39)
 #define MINIMUM_HOLE_PUNCH_SIZE (64UL * 1024)
 #define RECOVERY_SLOT_COUNT 64
+#define INDEX_READER_COUNT 63
+#define INDEX_WRITER (UINT64_C(1) << INDEX_READER_COUNT)
 typedef struct {
     uint32_t process_id;
     uint32_t claim_id;
@@ -27,10 +29,11 @@ typedef struct {
     uint64_t adaptive_radix_tree_slab_size, allocator_head_size, value_region_size;
     uint64_t index_units_used;
     int32_t adaptive_radix_tree_root;
-    uint32_t growth_owner;
+    uint64_t growth_owner;
     uint64_t list_generation;
     uint32_t claim_sequence;
     recovery_slot_t slots[RECOVERY_SLOT_COUNT];
+    uint32_t readers[INDEX_READER_COUNT];
 } kvspace_header_t;
 #define ADAPTIVE_RADIX_TREE_OFFSET sizeof(kvspace_header_t)
 #define INDEX_UNIT_BYTES 112ULL
