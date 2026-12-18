@@ -1,56 +1,13 @@
 \section{Evaluation}
 \label{section:evaluation}
 
-We ask when a cached prefix saves work, how the current binding changes during growth, and how much work the store and its clients perform when removing values. The measurements below describe one machine and one implementation.
+We separate four questions. How much work can one anchor save within a frame? What does it buy across frames and processes? Which concurrent operations benefit from sharing node locks? How much does the physical history of a directory affect a small live set?
 
-\subsection{Implementation and platform}
+\subsection{Implementation and method}
 
-We modified KVSpace revision \texttt{facc19c}~\cite{kvspace}. Both the test implementation and the queue baseline use a 112-byte index unit, a fixed value region, and identical headers from Nested Slot Boxes 0.2.1 and \texttt{blockmalloc} 0.2.1~\cite{nested}. The public interface retains the same 17 exported symbols. The modified shared layout requires a fresh store. We used Apple Clang 21 with \texttt{-O3} on an Apple M4 with 16~GiB of memory, macOS 26.3 and 16~KiB pages. All 12 regression targets passed. We used a production build for the directory sweep, movement trace, and repeated empty records. Capacity tests and update comparisons used a build with the hook for selecting smaller stores.
+We built three revisions of the same library~\cite{kvspace} with GCC 11.4 and \texttt{-O3}, with test hooks off. All support directory-relative lookup, allocation and release and use the same two allocator dependencies at version 0.2.1~\cite{nested}. Unless specified, we use the shared node implementation. The store-wide and exclusive node versions provide controls for the thread experiments. Each revision opens its own fresh files. Their on-disk layouts differ.
 
-For the small stores we compiled with \sourcepath{RECOVERY_TEST_HOOKS} and selected the Body size before connection. Timing used a monotonic clock and checked operation results. The system scheduler selected cores. We did not pin participants or record core migrations. Repeated batches within a process share cache and scheduling history. We report medians and descriptive spread without treating these batches as independent samples.
-
-\subsection{How much of a path can be reused?}
-\label{section:lookup}
-
-Each fresh store contains an explicit directory and one eight-byte value. The directory consists of a slash, $d-2$ repetitions of the byte \texttt{a}, and a final slash. Its child has the one-byte name \texttt{x}. We compare three operations on this same binding.
-
-\begin{enumerate}
-\item \emph{Root} resolves the complete $d+1$ byte key.
-\item \emph{Relative} resolves \texttt{x} from a previously acquired directory anchor.
-\item \emph{Acquire} obtains the anchor from the full directory path without resolving the child.
-\end{enumerate}
-
-For each directory length we ran two independent trials. Each trial used a fresh store, 5,000 warmup calls per operation, and 18 rounds of 100,000 calls per operation. We rotate the starting operation across rounds. One thread uses one handle with no concurrent mutation. We measure each batch with a monotonic clock, check the status and returned offset of every call, and divide by the completed call count. The timed region excludes key construction, value access, and store setup. The median is over all 36 batch means, so it does not estimate individual tail latency.
-
-\begin{table}[t]
-\centering
-\caption{Repeated lookup cost in nanoseconds per call. The last column gives the first reuse count that pays for one acquisition under Equation~\eqref{equation:reuse}. The directory length $d$ includes both slashes.}
-\label{table:lookup}
-\small
-\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrrr@{}}
-\toprule
-$d$ (bytes) & Root & Relative & Acquire & Calls \\
-\midrule
-3   & 11.9  & 9.9  & 9.7   & 5 \\
-32  & 39.1  & 10.0 & 36.7  & 2 \\
-128 & 151.9 & 10.1 & 148.3 & 2 \\
-512 & 535.8 & 9.8  & 532.2 & 2 \\
-\bottomrule
-\end{tabular*}
-\end{table}
-
-Root resolution and acquisition both process the directory prefix. Relative lookup checks the same one-byte suffix at every length. At $d=128$, the middle half of the batch means spanned 150.7--152.4~ns for root resolution and 10.0--10.2~ns for relative resolution. At $d=3$ the absolute difference between the medians fell to 2.0~ns (Table~\ref{table:lookup}).
-
-Let $T_f$, $T_s$, and $T_a$ be the costs of full lookup, suffix lookup, and anchor acquisition. For $T_f>T_s$, using one anchor for $n$ lookups costs less in the additive model when
-\begin{equation}
-\label{equation:reuse}
-T_a+nT_s<nT_f \quad\Longleftrightarrow\quad
-n>\frac{T_a}{T_f-T_s}.
-\end{equation}
-For $d=128$ the model predicts a cost of about 158~ns for a fresh anchor plus one lookup, compared with 151.9~ns from the root. Reuse for a second lookup reverses the comparison. These are estimates from separately timed operations. The test repeatedly visits one cached path and includes full-key validation in the root case. A larger working set, prefix invalidation, contention, or a longer suffix could change the result.
-
-\paragraph{Which part was present before?}
-We also ran the 128-byte case on the ported queue implementation and the current one, alternating order over four fresh trials each. Across 72 batch means per mode, full lookup took 152.8 and 151.8~ns respectively. Relative lookup took 10.3 and 9.7~ns. Both also reproduced the promotion and replacement offsets in Table~\ref{table:trace}. Most of the advantage of caching a prefix was already present in the base system.
+The primary experiments ran on one Intel Core i9-9900KF with 64~GiB of memory, Ubuntu 22.04.5, Linux 6.8 and 4~KiB pages. We used the memory-backed filesystem at \texttt{/dev/shm}, the default sparse Body and a monotonic clock. We pinned a single worker to logical processor 5, the two processes to processors 2 and 3, and concurrent threads to distinct cores starting at processor 2. We did not isolate these cores. We report medians of run means or aggregate throughput per run. These summaries describe the observed machine and do not estimate per-call tail latency.
 
 \subsection{What survives movement?}
 \label{section:trace}
@@ -58,166 +15,159 @@ We also ran the 128-byte case on the ported queue implementation and the current
 We opened two handles to a fresh store and checked that their value bases differed. The writer created \texttt{/agent/42/}. The reader obtained an anchor before the writer inserted \texttt{step}. The writer filled its eight-byte body with the bytes \texttt{ABCDEFGH}. Reading at the same offset through the other base recovered all eight bytes.
 
 \begin{table}[t]
-\caption{The same directory anchor through two kinds of movement. The middle column reports the current directory location. The right column uses the original anchor at index offset 8 throughout. All offsets are in bytes.}
+\caption{The same directory anchor through two kinds of movement. The middle column reports the current directory location. The right column uses the original anchor at index offset 120 throughout. All offsets are in bytes.}
 \label{table:trace}
 \centering\small
 \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrr@{}}
 \toprule
 Operation & Directory & \texttt{step} \\
 \midrule
-Create eight-byte body & 8 & 472 \\
-Shrink to four, restore eight & 8 & 472 \\
-Add siblings \texttt{a}, \texttt{b}, \texttt{c}, \texttt{d} & 680 & 472 \\
-Request nine-byte body & 680 & 344 \\
-Delete \texttt{step} & 680 & Missing \\
+Create eight-byte body & 120 & 472 \\
+Shrink to four, restore eight & 120 & 472 \\
+Add siblings \texttt{a}, \texttt{b}, \texttt{c}, \texttt{d} & 792 & 472 \\
+Request nine-byte body & 792 & 344 \\
+Delete \texttt{step} & 792 & Missing \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-Four siblings made five children, forcing the smallest node to grow. The new directory offset was $680=8+112\cdot6$. The original anchor still resolved \texttt{step} at 472. With no attributes the initial record occupied $16+8=24$ bytes. A nine-byte body required 25 bytes and thus a new 32-byte allocation. The old anchor now resolved to 344, where all nine bytes were zero. The previous eight bytes had survived shrinking and regrowing in place, but the replacement did not copy them. Deletion removed the binding (Table~\ref{table:trace}). These offsets describe one allocation history. Other placements can satisfy the same contract.
+Four siblings made five children, forcing the smallest node to grow. The new directory offset was $792=8+112\cdot7$. The original anchor still resolved \texttt{step} at 472. With no attributes the initial record occupied $16+8=24$ bytes. A nine-byte body required 25 bytes and thus a new 32-byte allocation. The old anchor now resolved to 344, where all nine bytes were zero. The previous eight bytes had survived shrinking and regrowing in place, but the replacement did not copy them. Deletion removed the binding (Table~\ref{table:trace}). These offsets describe one allocation history. Other placements can satisfy the same contract.
 
-Two tests exercised cross-process access. In the split mapping test, inserting 16,000 keys of 600 bytes each doubled the index slab from 64 to 128~MiB. A second process that opened the store before the growth could read the first and last keys and write a new one. Only the index mapping grew. In the cross-process anchor test, a child used an anchor acquired before a node promotion to resolve \texttt{c} under \texttt{/mv/}.
+The writer and reader above are two mappings in one process. In a separate store the 32nd empty record occupied offset zero. Its lookup succeeded, and deletion made the next lookup miss. A third store completed $2^{22}$ consecutive create--free pairs on one name before closing. These traces test particular reuse schedules. The two-process experiment below also checks the identity of each returned payload.
 
-We separately acquired an anchor on \texttt{/abcX/} and compared absolute and relative resolution of the directory and \texttt{item} at five points. Initially their offsets were 496 and 472. Inserting \texttt{/abcY/} split the compressed prefix and preserved both answers. A single-key removal of the nonempty directory failed. Subtree deletion made both lookups miss. Recreating only the child made its offset 31,744 while the directory still missed. Recreating the directory restored a record at 496. The original anchor and absolute paths agreed on all ten results, including the new child.
+\subsection{Reusing a prefix within one frame}
+\label{section:lookup}
 
-The preceding traces stage updates and lookups separately. In a diagnostic outside the supported exclusion rule, a child paused just after checking its mapping and before following an anchor. The writer advanced the test allocation cursor to the end of the initial slab and added a fifth child. The promotion target now lay outside the reader's mapping. Instrumentation observed a failed local bounds check. The reader retried, extended its mapping and returned the original child's offset. This test forces one ordering of promotion and remapping. It does not exercise every concurrent split.
-
-\subsection{How much index space survives deletion?}
-
-We performed 100,000 create--delete pairs with one eight-byte payload at a time. In the first phase we cycled through 32 zero-padded eight-digit names below \texttt{/x/}. In the next we used successive numbers under \texttt{/y/}. The phases shared one store and had disjoint prefixes. We subtracted the cursor position at the start of each phase from its final position. Cycling used 40 additional units (4,480 bytes), while distinct names used 122,223 units (13,688,976 bytes). Both phases ended with no live keys. These counts measure logical index allocation, excluding the initial slab reservation, physical residency and allocator metadata. Retaining anchors can be expensive even when value memory is fully reusable.
-
-\paragraph{The cost of dead branches.}
-We first created and removed $H$ distinct names, each with an \texttt{h} and eight decimal digits, either below \texttt{/x/} or below \texttt{/y/}. Then we repeatedly populated \texttt{/x/} with the same 32 names beginning with \texttt{a}, listed them into a preallocated 320-byte buffer, and deleted the subtree. We checked both the count and the returned byte length. The listing includes the copy and excludes sorting. The deletion excludes creation. Each of twelve fresh stores per condition contributed one mean over 16 timed batches after two warmups. We rotated the history sizes and alternated the two locations.
+We precomputed 32 names below \texttt{/vthread/7/[3]/}. To vary the directory length $d$ we appended a component of repeated letters and a final slash. This changes the number of compressed nodes and bytes parsed together. It does not vary branching independently. Each sample used a fresh directory and 16-byte payloads. We rotated the workload order across nine runs per setting, with eight warmup batches. Key construction, mapping and payload access were outside the timed intervals.
 
 \begin{table}[t]
-\caption{Median microseconds per call in order of increasing deleted name count $H$. Local history shares the target prefix. External history lies under the other prefix. The last column counts nodes visited by local deletion in a separate instrumented run. External deletion visited 37 nodes in every case.}
-\label{table:history}
+\caption{Single-thread costs by increasing directory length $d$. Point operations use ns per call. A frame uses $\mu$s for 32 allocations and 32 frees. Acquire includes one anchor acquisition per frame.}
+\label{table:anchor}
 \centering\small
-\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrrrrr@{}}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}
 \toprule
-& \multicolumn{2}{c}{List} & \multicolumn{2}{c}{Delete} & \\
-\cmidrule(lr){2-3}\cmidrule(lr){4-5}
-$H$ & External & Local & External & Local & Nodes \\
+Operation & $d$ (B) & Root & Cached & Acquire \\
 \midrule
-0 & 1.15 & 1.11 & 0.78 & 0.77 & 37 \\
-1,000 & 1.12 & 11.26 & 0.77 & 5.47 & 1,149 \\
-10,000 & 1.12 & 105.31 & 0.77 & 53.64 & 11,149 \\
-100,000 & 1.13 & 1,076.49 & 0.77 & 641.01 & 111,149 \\
+Lookup & 15 & 88.1 & 47.0 & \\
+ & 128 & 299.9 & 46.9 & \\
+ & 512 & 941.2 & 46.9 & \\
+\midrule
+First insert & 15 & 310.6 & 286.8 & \\
+ & 128 & 459.5 & 289.3 & \\
+ & 512 & 879.8 & 289.2 & \\
+\midrule
+Frame & 15 & 11.76 & 9.95 & 9.97 \\
+ & 128 & 21.20 & 9.91 & 10.21 \\
+ & 512 & 47.50 & 9.93 & 10.85 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-The two zero-history columns are independent runs of the same workload. At $H=100{,}000$, moving the history across the prefix boundary changes the number of nodes reached by the subtree walk by three orders of magnitude (Table~\ref{table:history}). A cleared terminal still has children to inspect. A single traversal saves root searches, but its cost depends on the historical subtree, even when the result is small. The delete call holds the writer lock during this traversal. These timings do not isolate lock hold time or other clients' waits.
+Lookup cycled through 32 present members for 80 batches of 4,096 calls. First insertion used a new set of 32 zero-padded suffixes in each of 512 batches. We removed the previous set outside the timed interval. A frame reused the same paths across 1,024 batches. We checked statuses and compared root and relative resolution of the final set, including expected misses.
 
-\paragraph{If the runtime already knows every name.}
-We repeated the local-history workload with two ways of removing the same 32 records. Both ran without other clients. One called subtree deletion. The other issued 32 single-key frees from a precomputed array, each taking the internal lock. Neither needed to discover names during the timed interval. The test used a prefix without an independent directory binding and no other live descendants. The two methods therefore removed the same records. A list that omits even one live descendant would break this equivalence.
+The saved work grows with the prefix (Table~\ref{table:anchor}). At 128 bytes, acquiring an anchor once per frame reduced the median from 21.20 to 10.21~$\mu$s. The nine run means ranged from 21.05 to 21.33 and from 10.14 to 10.71~$\mu$s respectively. Retaining that anchor for the next frame saved a further 0.30~$\mu$s by comparison of medians. An application can therefore obtain much of the measured benefit without keeping any anchor beyond a single invocation.
 
-\begin{table}[t]
-\centering\small
-\caption{Deletion alone in microseconds for 32 known live names, by increasing local history. Each entry is the median of twelve store means. Name tracking costs are excluded.}
-\label{table:known}
-\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rrr@{}}
-\toprule
-Old names & One traversal & 32 individual frees \\
-\midrule
-0 & 0.77 & 1.40 \\
-64 & 1.13 & 1.48 \\
-256 & 2.01 & 1.46 \\
-1,024 & 5.63 & 1.45 \\
-10,000 & 52.11 & 1.52 \\
-100,000 & 642.82 & 2.10 \\
-\bottomrule
-\end{tabular*}
-\end{table}
-
-At 64 past names a traversal was faster, whereas at 256 individual frees were faster (Table~\ref{table:known}). These observations bracket a change in ordering for this workload. They do not specify a switching threshold for other name distributions or frame sizes.
-
-\paragraph{A monitor of an unrelated value.}
-We gave all three processes an independently opened descriptor on one application lock file. Two monitors each made 4,096 shared \sourcepath{flock} acquisitions, resolving and checking a fixed byte at \texttt{/monitor/value} before each unlock. One writer took the exclusive lock for each of 512 batches of 32 creations and one subtree deletion. All three started at a common barrier. We alternated local and external histories of 10,000 removed keys over twelve runs per condition.
-
-Moving the history from the neighboring directory to the target increased median time to finish all three loops from 6.57 to 32.78~ms and aggregate processor time from 10.96 to 37.12~ms. For each run we pooled the 8,192 monitor samples. The medians of the per-run 99th percentiles fell from 1.15 to 0.75~$\mu$s for lock acquisition and from 2.10 to 1.33~$\mu$s for the entire read. Yet the median of the largest read time in each run rose from 0.97 to 28.97~ms. A closed loop cannot issue more requests while blocked. A few long waits can thus dominate a run without appearing in its 99th percentile. These maxima depend on scheduling and do not imply a fixed bound on waiting.
-
-\subsection{When is a slot available again?}
+\subsection{One frame shared between two processes}
 \label{section:pressure}
 
-We constrained the Body to 512 bytes. An empty directory record used 16 bytes. Its child used the remaining 496 bytes at offset zero. A second connection resolved the child using an anchor and finished accessing it. The writer deleted the subtree, created another 16-byte record and allocated a new 496-byte record at zero before the second connection made another call. The old anchor then reported the child missing. Another creation attempt failed in the full store and its key remained absent.
+The producer binds a directory and writes 32 members. Each record contains a sequence number and a member identifier. A release store signals the consumer. After an acquire load the consumer enumerates the names, checks the entire set, resolves $R$ members in a rotating permutation and verifies both fields. The consumer acknowledges completion before the producer removes the directory and all members. Both processes spin while waiting. Each run starts with a setup frame used to acquire persistent anchors, then 128 warmup exchanges and 1,536 timed exchanges. The timed interval includes creation, payload writes, both signals, one listing, reads, validation and deletion. It excludes opening, initial acquisition and shutdown.
 
-In a separate phase, a 24-byte allocation left too little space for a 504-byte replacement. The failed request preserved the old binding. A 488-byte replacement fit. A new 24-byte record immediately occupied the original location. In the production configuration, $2^{22}$ consecutive create--delete pairs on an empty record completed without a close. A final lookup reported the key missing.
+We rotated seven implementations through all seven starting positions in fresh processes and stores. In every KVSpace variant, creation of the directory itself, listing and subtree deletion take full paths. \emph{Root} uses full member paths throughout. \emph{Read} gives the consumer a persistent anchor. \emph{Renew} reacquires the consumer's anchor after each ready signal. \emph{Both} also lets the producer create members relative to its own persistent anchor. The producer and consumer obtain their coordinates independently. KVSpace checks that the final bindings are absent.
 
-\paragraph{Two processes coordinating reuse.}
-The writer kept the 16-byte directory and repeatedly created a 496-byte child, wrote an increasing 64-bit number and signaled readiness. A reader resolved the child through its anchor, checked the number and acknowledged completion. Only then did the writer delete the child. Both parties spun on a shared phase counter using release stores and acquire loads outside KVSpace. Across twelve fresh runs of 100,000 cycles, every lookup returned zero as its offset and the expected number as its payload. The median elapsed time per cycle was 216.6~ns, with a middle half of 212.6--219.0~ns. This measures the whole exchange, including allocation, zeroing, signaling, lookup, reading and freeing. It excludes process startup and consumes two busy participants.
-
-\paragraph{The same exchange under both policies.}
-We increased the Body to 128~MiB to let the queue retain the entire run. Both implementations used the same handshake and verified the same sequence of 100,000 numbers, allowing the offset to vary. A control exchanged the number through a fixed shared word with the same signals. Each cycle now included two clock samples for the distribution of elapsed times. For each of the six possible orders we ran all three variants twice in fresh processes. Each entry in Table~\ref{table:exchange} is the median of twelve run statistics. We measured the 99th percentile within each run by nearest rank. Processor time sums both process clocks during the loop. The final column extends elapsed time through reader exit and writer close.
-
-\begin{table}[t]
-\caption{Two-process exchange in nanoseconds per cycle, ordered by increasing mean elapsed time. The percentile column uses individual cycles. The other columns use whole runs divided by cycle count.}
+\begin{table*}[t]
+\centering\small
+\caption{Median $\mu$s per complete two-process exchange. Rows are ordered by prefix bytes $d$, rotating name sets $G$ and reads $R$. Each set has 32 members. The last two controls use one known directory and omit the prefix from member keys.}
 \label{table:exchange}
-\centering\small
-\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\begin{tabular*}{.98\textwidth}{@{\extracolsep{\fill}}rrr rrrr rrr@{}}
 \toprule
-Variant & Mean & 99th & Processor & With close \\
+& & & \multicolumn{4}{c}{KVSpace} & \multicolumn{2}{c}{LMDB} & Fixed table \\
+\cmidrule(lr){4-7}\cmidrule(lr){8-9}
+$d$ & $G$ & $R$ & Root & Read & Renew & Both & Full path & Suffix & Suffix \\
 \midrule
-Shared word & 97 & 125 & 193 & 105 \\
-Immediate & 275 & 333 & 545 & 283 \\
-Queue & 383 & 2,084 & 762 & 506 \\
+15 & 1 & 32 & 15.90 & 14.57 & 14.73 & 13.71 & 6.07 & 6.00 & 1.36 \\
+15 & 1 & 256 & 35.87 & 25.34 & 25.50 & 24.60 & 16.86 & 16.81 & 3.26 \\
+15 & 32 & 32 & 77.20 & 76.45 & 76.31 & 75.23 & 6.47 & 6.40 & 1.65 \\
+15 & 32 & 256 & 101.01 & 93.79 & 93.28 & 92.76 & 18.53 & 18.44 & 4.21 \\
+\midrule
+128 & 1 & 32 & 27.97 & 19.92 & 20.18 & 14.27 & 7.93 & 5.94 & 1.36 \\
+128 & 1 & 256 & 95.46 & 30.79 & 30.98 & 25.12 & 23.62 & 16.67 & 3.41 \\
+128 & 32 & 32 & 89.56 & 82.32 & 82.11 & 76.89 & 7.97 & 6.48 & 1.65 \\
+128 & 32 & 256 & 159.41 & 99.48 & 99.76 & 94.09 & 24.80 & 18.61 & 4.14 \\
 \bottomrule
 \end{tabular*}
-\end{table}
+\end{table*}
 
-The immediate and queue runs completed about 3.63 and 2.61 million exchanges per second at their respective median times. The queue design on this platform retained $100{,}000\times496$ bytes of removed allocations until final close, in addition to the queue entries. Immediate release retained none between cycles. These are logical capacities, not resident memory measurements. The variants also differ in reader bookkeeping, allocator reuse and page access. A client that cannot coordinate the two phases cannot assume these results apply.
+\paragraph{How much survives the handoff?}
+For $d=128$, $G=1$ and $R=256$, the range of the seven run means was 95.06--96.21~$\mu$s for Root and 25.03--25.21~$\mu$s for Both. Both beat Root in all seven rounds of each workload. The isolated benefit of remembering an anchor across frames is much smaller. Across the eight rows of Table~\ref{table:exchange}, the absolute gap between the Read and Renew medians never exceeded 0.52~$\mu$s. In three rows Renew had the lower median. These measurements support reusing a prefix within a batch. They offer little performance justification for permanent retention on their own.
 
-\paragraph{What if the queue drains promptly?}
-In a separate experiment we modified the queue to invoke its drain procedure inside the writer after every $b$ acknowledged deletions. The handshake makes the drain safe for this workload because the reader has already finished. This comparison cannot be used to justify unconditional draining for independent readers. We used the same two clock samples per cycle as in Table~\ref{table:exchange} and rotated five variants across ten runs each, recording process resource counters as well as time. The foreground loop includes each complete batch drain. Writer close drains the remaining entries, including the final 672 when $b=1{,}024$. Table~\ref{table:drain} shows the medians. The peak pending capacity before a drain is $496b$ bytes for the periodic cases. The queue still reserves its entry array.
+\paragraph{Controls that know the directory.}
+The Lightning Memory-Mapped Database (LMDB)~\cite{lmdb} used a 128~MiB map with \sourcepath{MDB_NOSYNC} and \sourcepath{MDB_WRITEMAP}. A write transaction inserts the whole frame, a read transaction covers the cursor scan and point reads, and a second write transaction clears the sole database. We tested both complete keys and suffixes in that database. A second control uses a shared table of 64 buckets with linear probing, fixed-size entries and a bulk clear. It assumes bounded suffixes and exactly one active directory. The protocol, names checked and payload checks are common. Transaction guarantees, capacity, space reuse and the cost of removing one directory among many differ.
+
+Both controls finished faster than KVSpace in every row. A runtime with one bounded directory has a strong reason to prefer the fixed table. A transaction can also amortize many operations. We have not measured a multi-directory LMDB workload requiring selective deletion, or compared against a specialized hash index with independently mutable child lists. This experiment measures a complete exchange under a common application protocol. It cannot rank general-purpose indexes independently of that protocol.
+
+\subsection{What node locks change}
+
+We compared three builds with one connection and one, two or four threads. \emph{Store} (\texttt{14e81a0}) serializes writers and uses a structure counter for optimistic reads. \emph{Exclusive} (\texttt{d06d738}) moves exclusion to individual nodes and takes those locks even for listings. \emph{Shared} (\texttt{927c3ff}) adds the reader bitmap. The first transition also changes prefix representation, edge publication and index growth. We cannot attribute its effect solely to lock granularity.
+
+Each sample uses a fresh process and store. We ran all six permutations of build order. A barrier releases the workers after 128 warmup operations each. Throughput divides total operations by the interval from the earliest start to the latest finish. Writers use distinct names below one directory anchor and request 128-byte payloads. Each thread performs 240,000 in-place updates, 24,000 first insertions or 90,000 create--free pairs in separate runs. We prepared new names before timing and checked them afterward. Separate read runs perform 640,000 hits per thread in distinct directories or 2,400 scans per thread of the same 128 eight-byte names. A listing copies all names. A length query computes the count and maximum name length. No writer runs during the read measurements.
+
+\begin{table*}[t]
+\centering\small
+\caption{Million operations per second by thread count in decreasing order of four-thread Shared throughput. One create--free pair counts as one operation. The work per operation differs across rows.}
+\label{table:throughput}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l rrr rrr rrr@{}}
+\toprule
+& \multicolumn{3}{c}{One thread} & \multicolumn{3}{c}{Two threads} & \multicolumn{3}{c}{Four threads}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Operation & Store & Exclusive & Shared & Store & Exclusive & Shared & Store & Exclusive & Shared \\
+\midrule
+Lookup & 41.20 & 37.90 & 38.29 & 82.25 & 75.17 & 76.62 & 164.81 & 150.37 & 152.28 \\
+In-place update & 11.20 & 12.75 & 12.31 & 5.43 & 15.11 & 15.15 & 3.60 & 13.43 & 13.62 \\
+First insert & 2.55 & 2.46 & 2.46 & 1.49 & 3.13 & 3.17 & 1.25 & 4.24 & 4.24 \\
+Create--free pair & 3.49 & 3.93 & 3.94 & 1.92 & 4.06 & 4.00 & 1.16 & 3.49 & 3.51 \\
+Length query & 0.295 & 0.198 & 0.190 & 0.587 & 0.192 & 0.248 & 1.175 & 0.188 & 0.303 \\
+Listing & 0.265 & 0.184 & 0.176 & 0.529 & 0.166 & 0.238 & 1.058 & 0.155 & 0.299 \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+At four threads, Shared delivered $3.39\times$ the first-insertion throughput of Store (Table~\ref{table:throughput}). Relative to Shared's own one-thread throughput the increase was $1.72\times$. Create--free throughput fell from 3.94 to 3.51 million pairs per second as Shared went from one to four threads. The allocator and name-change counter remain shared. We did not isolate their individual contributions.
+
+Shared improved four-thread listing throughput by $1.92\times$ over Exclusive. The six runs ranged from 0.297 to 0.305 million listings per second for Shared and from 0.155 to 0.156 for Exclusive. Yet Shared reached only 28\% of Store's four-thread listing rate. Without a writer, Store's scans can proceed without acquiring subtree locks. Each Shared scan modifies a lock word twice per node even when all readers want the same data. Four-thread point lookup throughput was also 7.6\% below Store's.
+
+\paragraph{Checking overlap.}
+We paused a thread during a resize of \texttt{4} relative to \texttt{/1/2/3/}. A sibling resize completed. In separate schedules, a read of the locked member and deletion of \texttt{/1/2/} reached the conflict path before the writer resumed. With a directory reader paused, a second listing, point lookup and copies from the protected source completed. A writer to a member waited. Other tests killed a process holding either kind of lock, waited for exit and retried the update from another connection. With 63 shared calls paused in an 80-thread test, an unrelated write and a successful lookup completed. The remaining readers finished after release.
+
+All 13 regression targets passed on Linux and macOS. The concurrent anchor test passed 100 consecutive Linux runs and five ThreadSanitizer runs on each platform. Four connections inserted and checked 660,000 keys across connections as the index slab grew from 64 to 256~MiB. These checks cover selected executions. We have no measured fairness bound or latency distribution for concurrent readers and writers.
+
+\subsection{How much past work does a directory retain?}
+
+We performed 100,000 create--free pairs in each of two fresh stores, then read the change in the index allocation cursor. Cycling through 32 names consumed 40 units (4,480 bytes). Using a different suffix every time consumed 122,222 units (13,688,864 bytes). Both stores ended with no live values. The counter measures logical index space, excluding the initial mapping reservation, allocator metadata and physical page residency.
 
 \begin{table}[t]
-\caption{Drain sensitivity ordered by increasing batch size, bracketed by the two original implementations. Times are nanoseconds per exchange. Faults sum the two processes' minor and major faults during the timed loops.}
-\label{table:drain}
 \centering\small
-\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\caption{Median $\mu$s for listing and deleting 32 live keys, by increasing count $H$ of previously deleted names. External history belongs to a neighboring directory. Local history belongs to the target.}
+\label{table:history}
+\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}r rrrr@{}}
 \toprule
-Release & Mean & 99th & With close & Faults \\
+& \multicolumn{2}{c}{Listing} & \multicolumn{2}{c}{Subtree deletion}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$H$ & External & Local & External & Local \\
 \midrule
-Immediate & 266 & 333 & 276 & 52 \\
-Queue, 1 & 324 & 375 & 332 & 248 \\
-Queue, 64 & 328 & 2,042 & 338 & 250 \\
-Queue, 1,024 & 332 & 438 & 344 & 311 \\
-Queue, close & 375 & 2,063 & 508 & 6,608 \\
+0 & 1.60 & 1.60 & 3.95 & 3.96 \\
+1,000 & 1.62 & 27.94 & 3.96 & 27.27 \\
+10,000 & 1.62 & 271.13 & 3.96 & 254.59 \\
+100,000 & 1.62 & 3,724.33 & 3.96 & 3,519.28 \\
 \bottomrule
 \end{tabular*}
 \end{table}
 
-Draining on every deletion narrowed the gap to immediate release. It still paid for reservation, commitment and progress tracking. A drain every 64 cycles occurs in over one percent of cycles. A drain every 1,024 cycles occurs in less than one percent. A smaller 99th percentile for the latter can therefore coexist with a more expensive individual drain.
+To distinguish total history from history on the path being scanned, we placed $H$ deleted names under either \texttt{/x/} or \texttt{/y/}. We then populated 32 other names under \texttt{/x/}, timed a listing and timed deletion separately. Each record occupied 32 requested bytes. Each of nine fresh stores per condition ran two warmups and 16 timed repetitions. We alternated history placement and rotated $H$. Listing always preceded deletion, so the latter may benefit from warmed nodes.
 
-\subsection{Which change saves work on deletion?}
+With 100,000 local names the nine deletion means ranged from 3.50 to 3.64~ms. Moving that history to the neighboring directory left the median at 3.96~$\mu$s (Table~\ref{table:history}). The same pattern helps explain the two-process results. Rotating 32 groups raises the number of distinct member names from 32 to 1,024 while the live set stays at 32. For $d=128$ and $R=256$ the Both median rises from 25.12 to 94.09~$\mu$s. An anchor skips work above the directory. It cannot skip retained branches below it.
 
-We built three libraries with identical allocator headers and placement. The queue baseline adapted the base revision to the same index units and allocator but kept a retirement entry per deletion and collected paths before searching again. The queue reserves an entry before removal and commits its offset and epoch afterward. Its $2^{21}$ entries each occupy 16 bytes. A lookup marks the connection active and subsequent calls acknowledge progress. The 64~MiB background trigger applies on Linux. On the test platform the final close drains the queue. The second build used immediate release with the current code except that subtree deletion collected the full names and searched from the root for each. The third used immediate release during the initial traversal. Comparing the last two isolates the traversal change. The queue comparison also changes reader accounting and the client contract.
-
-Each fresh 128~MiB store had one writer. We precomputed 32 names under \texttt{/vthread/7/[3]/}, populated them, performed 300,000 lookups each from the root and from an anchor, and deleted the subtree before timing updates. Each timed run allocated 65,536 records of 32 bytes, including eight payload and eight attribute bytes. A batch either created and freed one record or created 32 records and called \texttt{kvspaceDeltree} once. We ran each of the six permutations of library order twice per width and took medians of twelve elapsed times divided by batch count. Closing drained the old queue on macOS, where its background collector did not run.
-
-\begin{table}[t]
-\caption{Median nanoseconds per batch, ordered by increasing foreground time within each batch size. The final column includes close. The two immediate variants use the same single-key operation.}
-\label{table:updates}
-\centering\small
-\begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}rlrr@{}}
-\toprule
-Keys & Release and traversal & Foreground & With close \\
-\midrule
-1 & Immediate, direct & 176.7 & 187.3 \\
-1 & Immediate, repeated & 178.9 & 189.6 \\
-1 & Queue, repeated & 209.6 & 252.6 \\
-\midrule
-32 & Immediate, direct & 4,292 & 4,622 \\
-32 & Immediate, repeated & 6,029 & 6,402 \\
-32 & Queue, repeated & 8,196 & 9,434 \\
-\bottomrule
-\end{tabular*}
-\end{table}
-
-For 32 keys the direct traversal reduced median foreground time by 28.8\% relative to repeated search with immediate release. The middle halves spanned 4,265--4,376 and 5,980--6,172~ns respectively (Table~\ref{table:updates}). The single-key control differed by 2.2~ns. These runs use previously visited names and include creation. They cannot predict latency with multiple writers, concurrent observers or a background collector on another platform.
-
-\paragraph{Separating traversal from release.}
-We also took the single-pass visitor and replaced its immediate free with a queue reservation, binding removal and queue commit at each terminal. This fourth variant retains the queue's reader tracking. In a separate run we rotated all four libraries through each position three times using the same 32-key workload. Table~\ref{table:factorial} reports medians across these twelve trials. Both queue builds checked that 2,098,192 bytes of capacity remained pending immediately before close, including the initial directory and 32 warmup records. All variants operated with exclusive application access. The queue still performs its internal accounting, whereas the immediate variants require clients to have ended all conflicting uses.
+\paragraph{Separating reuse from reclamation.}
+All three Linux builds release values immediately. A separate earlier experiment on an Apple M4 with macOS 26.3 compared two release policies using the same allocator and a single structural writer. It predates node locks. Each trial created and deleted batches of 32 previously visited names for 65,536 records. The application had finished all accesses. We rotated four variants through each position three times. A retirement queue tracked reader progress and retained removed allocations until close. Immediate release returned each allocation during deletion.
 
 \begin{table}[t]
 \centering\small
@@ -235,4 +185,4 @@ Queue & Repeated & 8,339 & 9,561 \\
 \end{tabular*}
 \end{table}
 
-The direct visitor helped both policies. Under direct traversal the immediate build spent about 14\% less time in the foreground than the queue build. Their larger separation after close reflects work left for the queue to do. The exact magnitude is specific to this allocator, platform and access discipline.
+Both policies benefited from visiting terminals directly instead of collecting paths and searching again (Table~\ref{table:factorial}). With direct traversal, immediate release reduced median foreground time by about 14\% relative to the queue. The queue also changes reader accounting and defers work to close. This comparison cannot estimate the gain from reclamation alone in the current concurrent build.

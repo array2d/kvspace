@@ -1,6 +1,6 @@
 \section{Conclusion}
 \label{section:conclusion}
 
-KVSpace keeps a directory searchable across node moves while giving a key and its value one logical lifetime. With immediate release, one traversal cut the time to create and delete 32 records by 28.8\%. After 100,000 distinct names had passed through the same directory, deletion alone took 641~$\mu$s. A runtime that already knows all live names can then save time by freeing them individually.
+A directory anchor preserves a search starting point across changes to both the index and its bindings. A value offset lasts only as long as the allocation it selects. Keeping these lifetimes separate lets a runtime reuse a prefix while disposing of frame contents immediately after the last access.
 
-Retaining only directory endpoints and their required paths might preserve anchor semantics at lower cost. Regardless of index policy, immediate release requires clients to finish every access before removing a value, including accesses in other processes.
+Most measured savings came from reusing the prefix within an invocation. A single acquisition per frame captured nearly all of the gain in the repeated-name workload. Permanent retention is harder to justify. Even shared scans traverse old branches, and both external controls completed the single-directory exchange faster. A useful next experiment would preserve issued directory endpoints while pruning empty unanchored branches, then measure retained space and scan cost on a runtime trace with changing names.

@@ -3,7 +3,7 @@
 
 \subsection{Three files, two growth policies}
 
-A client that opens \texttt{shm:///tmp/example} maps three files. The main file at \texttt{/tmp/example} contains a control header and an append-only slab for the index. The control header records writer identities and the current structure epoch. The other two files implement the separate layout of Nested Slot Boxes (\texttt{nestedslotboxmalloc})~\cite{nested}.
+A client that opens \texttt{shm:///tmp/example} maps three files. The main file at \texttt{/tmp/example} contains a control header and an append-only slab for the index. The control header holds the allocation cursor, connection identities, reader slots and a counter for changes to the set of names. The other two files implement the separate layout of Nested Slot Boxes (\texttt{nestedslotboxmalloc})~\cite{nested}.
 
 \begin{description}
 \item[Head.] \texttt{.values.head} contains the allocator's tree, access records, and node pool. Only the allocator interprets these bytes.
@@ -12,7 +12,7 @@ A client that opens \texttt{shm:///tmp/example} maps three files. The main file 
 
 The creator sets the logical lengths of Head and Body once. It supplies a node pool budget to the allocator's metadata size function and initializes a fresh, zeroed Head. The five initialization arguments specify the Head address, Head size, Body size, separate layout, and bin-packing placement. The placement policy can guide a search toward recently used space. No thread reserves a private pool of free slots. Other processes map the same files without initializing the tree again. An ordinary close releases local mappings. Destroying the allocator would prevent the next client from reopening the store.
 
-The index can grow independently. Each process reserves an address range and maps an initial 64~MiB slab after the control header. To grow the slab, a writer doubles its length, extends the file, and publishes the new length after mapping it. A reader that observes the change extends its own mapping at the same local base~\cite{maps}. This operation changes neither the allocator's tree nor the value base. New values consume free space in the existing Body. When it fills, a write can fail.
+The index can grow independently. Each process reserves an address range and maps an initial 64~MiB slab after the control header. To grow the slab, a writer doubles its length, extends the file and publishes its new length. Each connection maps additional pages on demand. The original local base stays fixed~\cite{maps}. This operation changes neither the allocator's tree nor the value base. New values consume free space in the existing Body. When it fills, a write can fail.
 
 \subsection{Choosing the size of a store}
 
@@ -34,7 +34,7 @@ C(r)=w\left\lceil r/w\right\rceil .
 \end{equation}
 Here $r$ is the request at allocation time. The interface bounds $a$ by $2^{16}-1$ and $r$ by $2^{31}-1$. For example, 512 bytes occupy one 512-byte slot. A request for 513 bytes occupies two. A request can fail despite sufficient total free bytes if no box offers a long enough run or the Head lacks space for another node.
 
-\texttt{kvspaceRealloc} takes a path and the requested lengths. A writer first looks up the binding under the store lock.
+\texttt{kvspaceRealloc} takes a path or a relative suffix and the requested lengths. It locks the terminal or the branch where the missing path must be inserted.
 
 \begin{enumerate}
 \item If the binding is absent, allocate a record, clear its payload, write the header, and publish the offset.
@@ -42,7 +42,7 @@ Here $r$ is the request at allocation time. The interface bounds $a$ by $2^{16}-
 \item If the record must grow beyond its capacity, allocate and initialize a replacement before publishing its offset. Return the old allocation before completing the update. Failure to allocate leaves the original binding intact.
 \end{enumerate}
 
-A replacement starts with zeroed payload bytes. A client that needs the old contents must preserve them before requesting replacement. Copying between keys has a separate operation, \texttt{kvspaceCp}, which takes a temporary copy of the source and writes the destination.
+A replacement starts with zeroed payload bytes. A client that needs the old contents must preserve them before requesting replacement. Copying between keys has a separate operation, \texttt{kvspaceCp}, which protects the source binding while copying its payload into the destination allocation.
 
 \paragraph{Who owns the bytes?}
 The allocator locks individual boxes to protect its Head. It can recycle empty boxes during an unsuccessful search. The store returns only original allocation starts to the allocator. A subtree deletion releases each record individually. Clients coordinate access to payloads and decide when removal is safe. None of these responsibilities can be inferred from a successful capacity query.

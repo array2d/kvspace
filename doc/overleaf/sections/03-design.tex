@@ -5,7 +5,7 @@
 \centering
 \resizebox{.97\textwidth}{!}{
 \begin{tikzpicture}[x=1cm,y=1cm]
-\node[item=indexblue,minimum width=3.32cm,minimum height=1.16cm] (prefix) at (1.85,1.8) {Directory anchor\\\texttt{/agent/42/} at 8};
+\node[item=indexblue,minimum width=3.32cm,minimum height=1.16cm] (prefix) at (1.85,1.8) {Directory anchor\\\texttt{/agent/42/} at 120};
 \node[item=indexblue,minimum width=3.55cm,minimum height=1.16cm] (terminal) at (6.63,1.8) {Terminal node\\binding word $945$};
 \node[item=valuegreen,minimum width=3.3cm,minimum height=1.16cm] (value) at (11.21,1.8) {Value region\\offset $472$};
 \node[item=valuegreen,minimum width=3.2cm] (first) at (15.55,2.58) {Writer\\$B_w+472$};
@@ -15,12 +15,12 @@
 \draw[link=valuegreen] (value.east) -- ++(.33,0) |- (first.west);
 \draw[link=valuegreen] (value.east) -- ++(.33,0) |- (second.west);
 \draw[indexblue,line width=.8pt] (.18,.69) -- (8.4,.69);
-\node[detail,below] at (4.29,.64) {Index coordinates \quad Node offset 8 is relative to the index slab};
+\node[detail,below] at (4.29,.64) {Index coordinates \quad Node offset 120 is relative to the index slab};
 \draw[valuegreen,line width=.8pt] (9.54,.69) -- (12.88,.69);
 \node[detail,below] at (11.21,.64) {Shared record};
 \node[detail] at (15.55,1.8) {Different bases};
 \end{tikzpicture}}
-\caption{One binding, two local addresses. In the trace in Section~\ref{section:trace}, the directory starts at index offset 8. Integer division of the odd word 945 by two gives value offset 472. Both mappings expose the same record. The eight-byte payload starts at value offset 488.}
+\caption{One binding, two local addresses. In the trace in Section~\ref{section:trace}, the directory starts at index offset 120. Integer division of the odd word 945 by two gives value offset 472. Both mappings expose the same record. The eight-byte payload starts at value offset 488.}
 \Description{An index anchor and suffix lead to a terminal node. Its decoded offset is added to the writer's or monitor's own mapping base.}
 \label{figure:translation}
 \end{figure*}
@@ -37,7 +37,7 @@ A subtree has an explicit boundary. With the base \texttt{/a}, a recursive opera
 
 The client opens a store with \texttt{kvspaceConnect}. It can pass the full path and a null anchor to \texttt{kvspaceResolveOffset}. To reuse a prefix, it calls \texttt{kvspaceAnchorOf} once on the directory and passes the resulting anchor to the same lookup function with a suffix such as \texttt{step}. An empty suffix addresses the directory's own binding. A leading separator is illegal in a relative suffix. The stored depth counts bytes so that the full key still satisfies the length bound.
 
-The client first establishes a read phase that excludes structural updates. It maintains protection of the chosen record until its last access. The reader checks the mapped index length and traverses an adaptive radix tree~\cite{art}. An ordinary terminal node encodes its binding in one 64-bit word
+The same anchor argument and suffix work for \texttt{kvspaceRealloc} and \texttt{kvspaceFree}. A caller that intends to access the bytes first excludes conflicting updates to the chosen record, including deletion of any containing subtree. It keeps that protection until its last access. The reader checks the mapped index length and traverses an adaptive radix tree~\cite{art}. An ordinary terminal node encodes its binding in one 64-bit word
 \begin{equation}
 \label{equation:binding}
 v=\begin{cases}
@@ -45,7 +45,7 @@ v=\begin{cases}
 2o+1 & \text{binding at offset }o.
 \end{cases}
 \end{equation}
-A reader obtains the presence bit and displacement with a single atomic load. Before returning the offset, it validates the traversal (Section~\ref{section:engine}). In particular, $v=1$ denotes a valid value at offset zero. The return status distinguishes this result from a failed call that cleared its output. Section~\ref{section:index} describes the separate interpretation of a forwarding node.
+A reader obtains the presence bit and displacement with a single atomic load. On a hit it checks for an active writer (Section~\ref{section:engine}). In particular, $v=1$ denotes a valid value at offset zero. The return status distinguishes this result from a failed call that cleared its output. Section~\ref{section:index} describes the separate interpretation of a forwarding node.
 
 Figure~\ref{figure:translation} follows a successful lookup. The client obtains $B_p$ from \texttt{kvspaceXvalueInProcessAddress} and applies Equation~\eqref{equation:address}. The traversal reads the index without registering the returned offset anywhere. The client can read a field in place, copy the record, or pass the \emph{path} to a process that will resolve it later. An offset alone cannot convey the right to read after deletion.
 

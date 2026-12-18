@@ -1,11 +1,11 @@
 \section{Failure and platform boundaries}
 \label{section:platform}
 
-\paragraph{A process exits without closing.}
-Up to 64 connections can register writer identities. A new connection reuses an empty slot or one whose process is dead. Linux checks a process identifier and its start time. On macOS a reused process identifier can hide a dead owner. A child must open a fresh connection after a fork. Registration tracks lock owners, and does not affect the lifetime of any value. A process that dies while providing application-level synchronization can still leave other clients waiting.
+\paragraph{Registration and abandoned locks.}
+Up to 64 connections register claims in the store header. A child process opens a fresh connection after a fork. Linux checks the recorded process identifier and start time. On macOS a reused identifier can hide a dead owner. A waiter can clear an abandoned writer claim. For a stale reader bit, it first reserves the corresponding reader slot and conditionally clears that bit in the observed lock word. This avoids clearing the bit of a newly registered reader. Failure detection operates at process granularity. A thread that stops while its process remains alive can strand a lock.
 
-\paragraph{A writer stops during an update.}
-The engine associates the writer lock with a registered claim. A successor can take over an abandoned lock and repair an odd structure epoch. This permits another attempt to traverse the index. It cannot reconstruct a partially changed node. A crash after clearing a binding but before freeing the allocation can leak space. The allocator has a separate failure boundary~\cite{nested}. Detection of an abandoned allocator lock on Linux can invalidate the Head. A waiter on macOS can remain blocked.
+\paragraph{Limits of recovery.}
+Regaining a lock does not restore an interrupted operation. A crash after clearing a binding but before freeing the allocation can leak space. A crash after publishing an offset can leave an incomplete payload. The allocator has a separate failure boundary~\cite{nested}. Detecting an abandoned allocator lock on Linux can invalidate its Head. On macOS a waiter may remain blocked.
 
-\paragraph{Reopening and durability.}
-A clean close and reopen preserves bindings. The store has no transaction log or atomic commit across its three files. A copy can remove destination entries before a later allocation fails. After a crash the application must determine which payload writes completed. A port to a system without processes would need new definitions of participant identity, synchronization, and failure detection. Our experiments use macOS files and mappings throughout.
+\paragraph{Reopening.}
+Clean close and reopen preserve bindings. File locking coordinates connection setup, and a separate owner serializes index file growth. Neither mechanism logs a transaction across the three files. Applications must finish direct accesses before closing their connection. Rebuilding a store or switching to an incompatible index layout requires obtaining new anchors.
