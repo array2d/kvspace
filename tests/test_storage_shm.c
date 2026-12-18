@@ -151,6 +151,9 @@ static void test_existence_three_states(void *kv) {
     CHECK(count == 1 && max_name == 2,
           "非空索引应得 N=1 M=2，实得 %lld/%u", (long long)count, max_name);
     CHECK(kvspaceMkindex(kv, "/desc/child/") == KVSPACE_OK,"建 /desc/child/ 失败");
+    CHECK(kvspaceResolveOffset(kv, "/desc/", NULL, &off) == KVSPACE_MISSING, "前缀没有独立值");
+    CHECK(kvspaceFree(kv, "/desc/") == KVSPACE_MISSING, "前缀没有可释放的键值");
+    CHECK(kvspaceListlen(kv, "/desc/child", &count, &max_name) == KVSPACE_MISSING, "目录不产生同名普通值");
     CHECK(kvspaceListlen(kv, "/desc/", &count, &max_name) ==
               KVSPACE_OK,"有后代但无根值的 /desc/ 应返回 OK（index 形态可由后代产生）");
     CHECK(count == 1 && max_name == 6,
@@ -204,7 +207,7 @@ int main(void) {
     test_existence_three_states(kv);
     test_copy_and_delete(kv);
     kvspaceClose(kv);
-    static const char *const suffixes[] = {"", ".sbo.head", ".sbo.data", ".retirement"};
+    static const char *const suffixes[] = {"", ".values.head", ".values.body"};
     for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0]; i++) {
         char path[256];
         snprintf(path, sizeof path, "/tmp/kvspace_storage_shm_%ld.shm%s",

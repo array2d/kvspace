@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#define SBO_DATA_SIZE (8UL * 64 * 64 * 64 * 64)
+#define VALUE_REGION_SIZE (8UL * 64 * 64 * 64 * 64)
 static int failures;
 #define CHECK(cond,...) \
     do { \
@@ -110,7 +110,7 @@ int main(void) {
         return 2;
     char path[180];
     snprintf(path, sizeof path, "%s/db", dir);
-    void *kv = t_open(path, SBO_DATA_SIZE);
+    void *kv = t_open(path, VALUE_REGION_SIZE);
     CHECK(kv != NULL, "open %s", path);
     if (!kv)
         return 2;

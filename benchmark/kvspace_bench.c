@@ -52,7 +52,7 @@ static uint64_t pct(const double *sorted, size_t n, double q) {
 }
 static void store_clear(const char *dsn) {
     static const char *const suffixes[] = {
-        "", ".sbo.data", ".sbo.head", ".retirement",
+        "", ".values.body", ".values.head",
     };
     if (strncmp(dsn, "shm://", 6) != 0)
         return;

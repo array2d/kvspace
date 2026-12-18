@@ -3,6 +3,7 @@
 #endif
 #include "kvspace_key.h"
 #include "kvspace_recovery.h"
+#include "kvspace_xvalue_internal.h"
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -64,17 +65,6 @@ enum separator_kind ending_separator(const char *text, size_t length) {
             return (enum separator_kind)kind;
     }
     return SEPARATOR_NONE;
-}
-static char *append_separator(const char *text, enum separator_kind kind) {
-    size_t length = strlen(text);
-    int count = separator_length(kind);
-    char *result = malloc(length + (size_t)count + 1);
-    if (!result)
-        return NULL;
-    memcpy(result, text, length);
-    memcpy(result + length, separator_table[kind].bytes, (size_t)count);
-    result[length + (size_t)count] = 0;
-    return result;
 }
 static inline enum separator_kind separator_at_string(const char *text) {
     for (int kind = SEPARATOR_SLASH; kind < SEPARATOR_COUNT; kind++) {
@@ -153,25 +143,18 @@ static int adaptive_radix_tree_node_size(int node_type) {
            : node_type == ADAPTIVE_RADIX_TREE_N48 ? (int)sizeof(adaptive_radix_tree_node48_t)
                           : (int)sizeof(adaptive_radix_tree_node256_t);
 }
+static uint64_t index_node_offset(uint64_t number) {
+    return INDEX_FIRST_OFFSET + number * INDEX_UNIT_BYTES;
+}
 int32_t adaptive_radix_tree_id_of(kvspace_t *store, const void *pointer) {
-    if (!pointer || !store->adaptive_radix_tree_data)
-        return -1;
-    return (int32_t)kvspace_block_id_by_data_offset(store->adaptive_radix_tree_meta,
-                                         (uint64_t)((const uint8_t *)pointer - store->adaptive_radix_tree_data));
+    uint64_t offset = (const uint8_t *)pointer - store->adaptive_radix_tree_data;
+    return (int32_t)((offset - INDEX_FIRST_OFFSET) / INDEX_UNIT_BYTES);
 }
 #ifdef RECOVERY_TEST_HOOKS
 int64_t kvspaceTestArtAlignCheck(kvspace_t *store) {
-    if (!store || !store->adaptive_radix_tree_meta)
-        return -2;
-    blocks_meta_t *meta = store->adaptive_radix_tree_meta;
-    if (meta->sizeof_block_head != 8)
-        return -2;
-    uint64_t stride = (uint64_t)meta->sizeof_block_head + meta->block_size;
-    if (stride % 8)
-        return -2;
-    uint64_t block_count = meta->total_size / stride;
+    uint64_t block_count = (store->header->adaptive_radix_tree_slab_size - INDEX_FIRST_OFFSET) / INDEX_UNIT_BYTES;
     for (uint64_t id = 0; id < block_count; id++) {
-        uint64_t offset = (uint64_t)kvspace_block_data_offset(meta, id);
+        uint64_t offset = index_node_offset(id);
         uint64_t value = offset + offsetof(adaptive_radix_tree_header_t, value);
         if (offset % 8 || value % 8 || (value & 63) > 56)
             return (int64_t)id;
@@ -185,14 +168,13 @@ static int adaptive_radix_tree_slab_grow(kvspace_t *store) {
         ftruncate(store->region_adaptive_radix_tree.file_descriptor, (off_t)(ADAPTIVE_RADIX_TREE_OFFSET + want)) != 0 ||
         region_map(&store->region_adaptive_radix_tree, ADAPTIVE_RADIX_TREE_OFFSET + want) != 0)
         return -1;
-    store->adaptive_radix_tree_meta->total_size = want;
     __atomic_store_n(&store->header->adaptive_radix_tree_slab_size, want, __ATOMIC_RELEASE);
     return 0;
 }
 static void *adaptive_radix_tree_block_sized(kvspace_t *store, int32_t id, size_t needed_bytes) {
-    if (id < 0 || !store->adaptive_radix_tree_meta)
+    if (id < 0)
         return NULL;
-    uint64_t offset = (uint64_t)kvspace_block_data_offset(store->adaptive_radix_tree_meta, (uint64_t)id);
+    uint64_t offset = index_node_offset((uint64_t)id);
     size_t mapped = __atomic_load_n(&store->region_adaptive_radix_tree.mapped, __ATOMIC_ACQUIRE);
     if (offset > mapped || ADAPTIVE_RADIX_TREE_OFFSET + offset + needed_bytes > mapped)
         return NULL;
@@ -209,33 +191,15 @@ static bool adaptive_radix_tree_node_mapped(kvspace_t *store, const adaptive_rad
     size_t size = (size_t)adaptive_radix_tree_node_size(node_type);
     return ADAPTIVE_RADIX_TREE_OFFSET + offset + size <= mapped;
 }
-static int64_t adaptive_radix_tree_bump(kvspace_t *store, uint32_t block_count) {
-    blocks_meta_t *meta = store->adaptive_radix_tree_meta;
-    kvspace_block_meta_lock(meta);
-    uint64_t id = KVSPACE_BLOCKMALLOC_MALLOC_BLOCKS(meta);
-    if ((uint64_t)kvspace_block_offset(meta, id + block_count) > meta->total_size) {
-        kvspace_block_meta_unlock(meta);
-        return -1;
-    }
-    kvspace_block_mark_used(meta, store->adaptive_radix_tree_data + kvspace_block_offset(meta, id));
-    kvspace_block_set_malloc_blocks(meta, id + block_count);
-    __atomic_store_n(&meta->used_blocks, meta->used_blocks + block_count, __ATOMIC_RELEASE);
-    kvspace_block_meta_unlock(meta);
-    return (int64_t)id;
-}
 static int32_t adaptive_radix_tree_block_alloc(kvspace_t *store, int node_type) {
-    const uint64_t head = KVSPACE_BLOCKMALLOC_HEAD_SIZE(store->adaptive_radix_tree_meta);
-    const uint64_t stride = head + store->adaptive_radix_tree_meta->block_size;
-    const uint32_t block_count = (uint32_t)(((uint64_t)adaptive_radix_tree_node_size(node_type) +
-                                   head + stride - 1) /
-                                  stride);
-    int64_t id = adaptive_radix_tree_bump(store, block_count);
-    while (id < 0) {
-        if (adaptive_radix_tree_slab_grow(store) != 0)
-            return -1;
-        id = adaptive_radix_tree_bump(store, block_count);
-    }
-    return (int32_t)id;
+    uint64_t first = __atomic_load_n(&store->header->index_units_used, __ATOMIC_RELAXED);
+    uint64_t size = (uint64_t)adaptive_radix_tree_node_size(node_type);
+    uint64_t next = first + (size + INDEX_UNIT_BYTES - 1) / INDEX_UNIT_BYTES;
+    if (index_node_offset(next) > store->header->adaptive_radix_tree_slab_size &&
+        adaptive_radix_tree_slab_grow(store) != 0)
+        return -1;
+    __atomic_store_n(&store->header->index_units_used, next, __ATOMIC_RELEASE);
+    return (int32_t)first;
 }
 static adaptive_radix_tree_header_t *adaptive_radix_tree_header(kvspace_t *store, int32_t id) {
     return (adaptive_radix_tree_header_t *)adaptive_radix_tree_block(store, id);
@@ -682,42 +646,6 @@ int32_t adaptive_radix_tree_insert(kvspace_t *store, int32_t node_id, const uint
     adaptive_radix_tree_add(node_header, key[depth], leaf);
     return node_id;
 }
-int32_t adaptive_radix_tree_delete(kvspace_t *store, int32_t node_id, const uint8_t *key, int key_length,
-                       int depth, bool *deleted, uint64_t *out_retired_offset) {
-    *deleted = false;
-    *out_retired_offset = 0;
-    if (node_id < 0)
-        return -1;
-    node_id = adaptive_radix_tree_follow(store, node_id);
-    if (node_id < 0)
-        return -1;
-    adaptive_radix_tree_header_t *node_header = adaptive_radix_tree_header(store, node_id);
-    if (!node_header)
-        return -1;
-    if (node_header->prefix_len) {
-        if (shared_prefix_length(node_header->prefix, node_header->prefix_len, key + depth, key_length - depth) !=
-            node_header->prefix_len)
-            return node_id;
-        depth += node_header->prefix_len;
-    }
-    if (depth == key_length) {
-        uint64_t header_value = adaptive_radix_tree_value_load(node_header);
-        if (!ADAPTIVE_RADIX_TREE_VALUE_HAS(header_value))
-            return node_id;
-        if (!adaptive_radix_tree_value_compare_and_swap(node_header, &header_value, 0))
-            return node_id;
-        *out_retired_offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(header_value);
-        *deleted = true;
-    } else {
-        int32_t child_id = adaptive_radix_tree_child(store, node_header, key[depth]);
-        if (child_id >= 0) {
-            int32_t return_code = adaptive_radix_tree_delete(store, child_id, key, key_length, depth + 1, deleted, out_retired_offset);
-            if (return_code < 0)
-                return return_code;
-        }
-    }
-    return node_id;
-}
 static int32_t adaptive_radix_tree_cover(kvspace_t *store, int32_t node_id, const uint8_t *prefix,
                          int prefix_length, char *buffer, int buffer_capacity, int *buffer_position) {
     int depth = 0;
@@ -950,8 +878,8 @@ static int adaptive_radix_tree_scan_prefix(kvspace_t *store, const char *prefix,
         return 0;
     return adaptive_radix_tree_scan_children(store, node_id, buffer, buffer_position, buffer_capacity, prefix_length, scan);
 }
-static int adaptive_radix_tree_collect_keys(kvspace_t *store, int32_t node_id, char *buffer, int buffer_position,
-                            int buffer_capacity, keyscan_t *scan) {
+static int visit_subtree_node(kvspace_t *store, int32_t node_id, char *buffer, int buffer_position,
+                            int buffer_capacity, subtree_visit_t *visit) {
     if (node_id < 0)
         return 0;
     node_id = adaptive_radix_tree_follow(store, node_id);
@@ -965,8 +893,18 @@ static int adaptive_radix_tree_collect_keys(kvspace_t *store, int32_t node_id, c
         return -1;
     for (int i = 0; i < prefix_len; i++)
         buffer[buffer_position++] = node_header->prefix[i];
-    if (ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(node_header)) && keyscan_add_name(scan, buffer, (size_t)buffer_position) != 0)
-        return -1;
+    if (ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(node_header))) {
+        buffer[buffer_position] = 0;
+        if (subtree_key(visit->base, visit->length, buffer) && !reserved_meta_path(buffer)) {
+            if (visit->names) {
+                if (keyscan_add_name(visit->names, buffer, (size_t)buffer_position) != 0)
+                    return -1;
+            } else {
+                unbind_node_locked(store, node_header);
+                visit->changed = true;
+            }
+        }
+    }
     uint8_t node_type = __atomic_load_n(&node_header->type, __ATOMIC_ACQUIRE);
     if (!adaptive_radix_tree_node_mapped(store, node_header, node_type))
         return -1;
@@ -995,8 +933,8 @@ static int adaptive_radix_tree_collect_keys(kvspace_t *store, int32_t node_id, c
             if (idx >= 48 || buffer_position + 1 >= buffer_capacity)
                 return -1;
             buffer[buffer_position] = (char)i;
-            if (adaptive_radix_tree_collect_keys(store, node_data->children[idx], buffer, buffer_position + 1,
-                                 buffer_capacity, scan) != 0)
+            if (visit_subtree_node(store, node_data->children[idx], buffer, buffer_position + 1,
+                                 buffer_capacity, visit) != 0)
                 return -1;
         }
         return 0;
@@ -1009,8 +947,8 @@ static int adaptive_radix_tree_collect_keys(kvspace_t *store, int32_t node_id, c
             if (buffer_position + 1 >= buffer_capacity)
                 return -1;
             buffer[buffer_position] = (char)i;
-            if (adaptive_radix_tree_collect_keys(store, node_data->children[i], buffer, buffer_position + 1, buffer_capacity,
-                                 scan) != 0)
+            if (visit_subtree_node(store, node_data->children[i], buffer, buffer_position + 1, buffer_capacity,
+                                 visit) != 0)
                 return -1;
         }
         return 0;
@@ -1022,23 +960,23 @@ static int adaptive_radix_tree_collect_keys(kvspace_t *store, int32_t node_id, c
         if (buffer_position + 1 >= buffer_capacity)
             return -1;
         buffer[buffer_position] = (char)keys[i];
-        if (adaptive_radix_tree_collect_keys(store, children[i], buffer, buffer_position + 1, buffer_capacity, scan) != 0)
+        if (visit_subtree_node(store, children[i], buffer, buffer_position + 1, buffer_capacity, visit) != 0)
             return -1;
     }
     return 0;
 }
-int adaptive_radix_tree_scan_keys(kvspace_t *store, const char *prefix, int prefix_length,
-                         keyscan_t *scan) {
-    char buffer[4096];
-    if (prefix_length >= (int)sizeof buffer)
-        return -1;
-    int32_t root = __atomic_load_n(&store->header->adaptive_radix_tree_root, __ATOMIC_ACQUIRE);
-    int buffer_position = 0;
-    int32_t node_id = adaptive_radix_tree_cover(store, root, (const uint8_t *)prefix, prefix_length,
-                            buffer, (int)sizeof buffer, &buffer_position);
-    if (node_id < 0)
-        return 0;
-    return adaptive_radix_tree_collect_keys(store, node_id, buffer, buffer_position, (int)sizeof buffer, scan);
+int visit_subtree_locked(kvspace_t *store, subtree_visit_t *visit) {
+    char buffer[1024];
+    int position = 0;
+    int32_t node = adaptive_radix_tree_cover(store, store->header->adaptive_radix_tree_root,
+                                            (const uint8_t *)visit->base, (int)visit->length,
+                                            buffer, sizeof buffer, &position);
+    return visit_subtree_node(store, node, buffer, position, sizeof buffer, visit);
+}
+void unbind_node_locked(kvspace_t *store, adaptive_radix_tree_header_t *node) {
+    uint64_t value = adaptive_radix_tree_value_load(node);
+    adaptive_radix_tree_value_store(node, 0);
+    release_value_allocation(store, ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value));
 }
 static int storage_locate(kvspace_t *store, const char *key, int32_t *out_id,
                           uint64_t *out_offset) {
@@ -1056,12 +994,10 @@ static int storage_locate(kvspace_t *store, const char *key, int32_t *out_id,
 }
 static int anchor_offset_valid(kvspace_t *store, uint64_t offset,
                                int32_t *out_id) {
-    blocks_meta_t *meta = store->adaptive_radix_tree_meta;
-    if (offset < (uint64_t)meta->sizeof_block_head || offset >= meta->total_size)
+    if (offset < INDEX_FIRST_OFFSET || (offset - INDEX_FIRST_OFFSET) % INDEX_UNIT_BYTES)
         return 0;
-    int64_t id = kvspace_block_id_by_data_offset(meta, offset);
-    uint64_t used = __atomic_load_n(&meta->used_blocks, __ATOMIC_ACQUIRE);
-    if (id < 0 || (uint64_t)id >= used)
+    uint64_t id = (offset - INDEX_FIRST_OFFSET) / INDEX_UNIT_BYTES;
+    if (id >= __atomic_load_n(&store->header->index_units_used, __ATOMIC_ACQUIRE))
         return 0;
     *out_id = (int32_t)id;
     return 1;
@@ -1158,13 +1094,8 @@ int resolve_anchor(kvspace_t *store, const char *key,
             continue;
         }
         int status = adaptive_radix_tree_resume(store, node_id, key, (int)suffix_length, out_offset);
-        if (!structure_seq_read_retry(store, before)) {
-            if (status == KVSPACE_OK &&
-                *out_offset >= __atomic_load_n(&store->region_data.mapped, __ATOMIC_ACQUIRE) &&
-                store_sync(store) != 0)
-                return KVSPACE_BACKEND;
+        if (!structure_seq_read_retry(store, before))
             return status;
-        }
         *out_offset = 0;
         kvspace_cpu_relax();
     }
@@ -1191,17 +1122,10 @@ int resolve_root(kvspace_t *store, const char *key,
         if (store_sync(store) != 0)
             return KVSPACE_BACKEND;
         int32_t id = -1;
-        uint64_t candidate = 0;
-        int status = storage_locate(store, key, &id, &candidate);
-        if (!structure_seq_read_retry(store, before)) {
-            if (status == KVSPACE_OK) {
-                if (candidate >= __atomic_load_n(&store->region_data.mapped, __ATOMIC_ACQUIRE) &&
-                    store_sync(store) != 0)
-                    return KVSPACE_BACKEND;
-                *out_offset = candidate;
-            }
+        int status = storage_locate(store, key, &id, out_offset);
+        if (!structure_seq_read_retry(store, before))
             return status;
-        }
+        *out_offset = 0;
         kvspace_cpu_relax();
     }
 }
@@ -1227,7 +1151,7 @@ int anchor_of_key(kvspace_t *store, const char *directory_key,
             continue;
         }
         int32_t id = adaptive_radix_tree_id_of(store, node);
-        uint64_t offset = id >= 0 ? (uint64_t)kvspace_block_data_offset(store->adaptive_radix_tree_meta, (uint64_t)id) : 0;
+        uint64_t offset = id >= 0 ? (uint64_t)index_node_offset((uint64_t)id) : 0;
         if (!structure_seq_read_retry(store, before)) {
             if (id < 0 || offset == 0)
                 return KVSPACE_BACKEND;
@@ -1269,65 +1193,21 @@ int subtree_key(const char *base, size_t base_length, const char *key) {
     return rest[0] == 0 ||
            separator_at(rest, 0, strlen(rest)) != SEPARATOR_NONE;
 }
-static int storage_key_exists(kvspace_t *store, const char *key) {
+static int list_children(kvspace_t *store, const char *key, keyscan_t *children) {
     int32_t root = __atomic_load_n(&store->header->adaptive_radix_tree_root, __ATOMIC_ACQUIRE);
-    adaptive_radix_tree_header_t *node_header = adaptive_radix_tree_search(store, root, (const uint8_t *)key,
-                              (int)strlen(key));
-    if (node_header && ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(node_header)))
-        return 1;
-    if (storage_is_index_key(key)) {
-        keyscan_t children = {0};
-        char buffer[4096];
-        int return_code = 0;
-        if (root >= 0)
-            return_code = adaptive_radix_tree_scan_prefix(store, key, (int)strlen(key), buffer, (int)sizeof buffer,
-                              &children);
-        int has = return_code == 0 && children.count > 0;
-        keyscan_free(&children);
-        return has;
+    int directory = storage_is_index_key(key);
+    if (directory && root >= 0) {
+        char buffer[1024];
+        if (adaptive_radix_tree_scan_prefix(store, key, (int)strlen(key), buffer, sizeof buffer, children) != 0) {
+            keyscan_free(children);
+            return KVSPACE_BACKEND;
+        }
+        if (children->count)
+            return KVSPACE_OK;
     }
-    size_t length = strlen(key);
-    if (length == 0)
-        return 0;
-    for (int kind = SEPARATOR_SLASH; kind < SEPARATOR_COUNT; kind++) {
-        int sep_length = separator_length((enum separator_kind)kind);
-        if (length + (size_t)sep_length >= 1024)
-            continue;
-        char *directory = append_separator(key, (enum separator_kind)kind);
-        if (!directory)
-            return 0;
-        node_header = adaptive_radix_tree_search(store, root, (const uint8_t *)directory, (int)strlen(directory));
-        int exists = node_header && ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(node_header));
-        free(directory);
-        if (exists)
-            return 1;
-    }
-    return 0;
-}
-static int storage_index_state(kvspace_t *store, const char *key) {
-    if (!storage_is_index_key(key))
-        return storage_key_exists(store, key) ? KVSPACE_NOT_INDEX : KVSPACE_MISSING;
-    if (!storage_key_exists(store, key))
+    if (!adaptive_radix_tree_search(store, root, (const uint8_t *)key, (int)strlen(key)))
         return KVSPACE_MISSING;
-    return KVSPACE_OK;
-}
-int storage_children(kvspace_t *store, const char *key, keyscan_t *out) {
-    char buffer[4096];
-    if (__atomic_load_n(&store->header->adaptive_radix_tree_root, __ATOMIC_ACQUIRE) >= 0 &&
-        adaptive_radix_tree_scan_prefix(store, key, (int)strlen(key), buffer, (int)sizeof buffer, out) != 0) {
-        keyscan_free(out);
-        return KVSPACE_BACKEND;
-    }
-    if (out->count == 0 && !storage_key_exists(store, key))
-        return KVSPACE_MISSING;
-    return KVSPACE_OK;
-}
-static int storage_list_prefix(const char *key, char *out, size_t capacity) {
-    size_t length = strlen(key);
-    if (length == 0 || length >= capacity)
-        return KVSPACE_INVALID;
-    memcpy(out, key, length + 1);
-    return KVSPACE_OK;
+    return directory ? KVSPACE_OK : KVSPACE_NOT_INDEX;
 }
 int listlen_key(kvspace_t *store, const char *key, int64_t *out_count,
                              uint32_t *out_max_name_length) {
@@ -1335,23 +1215,12 @@ int listlen_key(kvspace_t *store, const char *key, int64_t *out_count,
     *out_max_name_length = 0;
     if (!key_text_valid(key))
         return KVSPACE_INVALID;
-    char prefix[1024];
-    int return_code = storage_list_prefix(key, prefix, sizeof prefix);
-    if (return_code != KVSPACE_OK)
-        return return_code;
     for (;;) {
         uint64_t before = structure_seq_read_begin(store);
         if (store_sync(store) != 0)
             return KVSPACE_BACKEND;
-        return_code = storage_index_state(store, key);
-        if (return_code != KVSPACE_OK) {
-            if (!structure_seq_read_retry(store, before))
-                return return_code;
-            kvspace_cpu_relax();
-            continue;
-        }
         keyscan_t children = {0};
-        return_code = storage_children(store, prefix, &children);
+        int return_code = list_children(store, key, &children);
         if (structure_seq_read_retry(store, before)) {
             keyscan_free(&children);
             kvspace_cpu_relax();
@@ -1382,24 +1251,13 @@ int list_names_raw(kvspace_t *store, const char *key, char *out_names,
         *out_generation = 0;
     if (!key_text_valid(key))
         return KVSPACE_INVALID;
-    char prefix[1024];
-    int return_code = storage_list_prefix(key, prefix, sizeof prefix);
-    if (return_code != KVSPACE_OK)
-        return return_code;
     for (;;) {
         uint64_t before = structure_seq_read_begin(store);
         if (store_sync(store) != 0)
             return KVSPACE_BACKEND;
         uint64_t generation = __atomic_load_n(&store->header->list_generation, __ATOMIC_ACQUIRE);
-        return_code = storage_index_state(store, key);
-        if (return_code != KVSPACE_OK) {
-            if (!structure_seq_read_retry(store, before))
-                return return_code;
-            kvspace_cpu_relax();
-            continue;
-        }
         keyscan_t children = {0};
-        return_code = storage_children(store, prefix, &children);
+        int return_code = list_children(store, key, &children);
         if (structure_seq_read_retry(store, before)) {
             keyscan_free(&children);
             kvspace_cpu_relax();

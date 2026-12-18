@@ -1,31 +1,19 @@
 #!/usr/bin/env bash
-                                                   
- 
-                                                      
-                                                    
-                                                       
-                                          
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-
-                                            
-                       
- 
-                                                         
-                                             
-BLOCKMALLOC_VERSION=v0.1.5
-SLOTSBOXMALLOC_VERSION=v0.1.7
+project=$(cd "$(dirname "$0")/.." && pwd)
+destination="$project/build/dependencies"
+mkdir -p "$destination"
+source_directory=$(mktemp -d)
+trap 'rm -rf -- "$source_directory"' EXIT
 
 fetch_headers() {
-  local repo=$1 ver=$2
-  local tmp; tmp="$(mktemp -d)"
-  gh release download "$ver" -R "array2d/$repo" \
-     -p "${repo}-abi-*-linux-x86_64.tar.gz" -D "$tmp"
-  tar xzf "$tmp"/*.tar.gz -C "$tmp" --strip-components=1
-  if [ -d "$tmp/include" ]; then sudo cp -r "$tmp/include/"* /usr/include/; fi
-  rm -rf "$tmp"
+    local repository=$1 revision=$2
+    local checkout="$source_directory/$repository"
+    git init -q "$checkout"
+    git -C "$checkout" fetch -q --depth 1 "https://github.com/array2d/$repository.git" "$revision"
+    git -C "$checkout" archive FETCH_HEAD include | tar -xf - -C "$destination"
+    printf '%s %s\n' "$repository" "$(git -C "$checkout" rev-parse 'FETCH_HEAD^{commit}')"
 }
 
-fetch_headers blockmalloc "$BLOCKMALLOC_VERSION"
-fetch_headers slotsboxmalloc "$SLOTSBOXMALLOC_VERSION"
-echo "✅ ABI deps → /usr/include（blockmalloc, slotsboxmalloc）"
+fetch_headers blockmalloc v0.2.1
+fetch_headers nestedslotboxmalloc v0.2.1

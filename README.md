@@ -69,34 +69,36 @@ Go/Python/Rust 扩展运行期取，免去硬编码裸字面量。运行期成�
   `out_length` 是 NUL 分隔名字的总字节数，`out_names == NULL` 时只查询不写，
   容量不足返回 `CAPACITY` 且 `out_length` 给出所需字节数。`out_count`/`out_generation`
   可为 `NULL`。
-- **并发**：偏移与值字节都在同一张共享映射里，跨进程直接寻址；引擎内部通过共享写锁与
-  `structure_epoch` 顺序锁保护树结构读写，删除走退役环按屏障代延迟回收，读方在当次操作
-  返回后至下次进入存储接口前可安全读取已拿到的偏移。同一 key 值区字节的并发原地写由调用方串行化。
+- **键值生命周期**。一个 key 存在当且仅当它绑定了一个有效的值。显式目录也有值，空记录占
+  16 字节，偏移 0 合法。共享前缀、转发节点和已清空的节点都不能单独表示 key 存在。
+  `List` 可以枚举前缀下的名称，只有 `ResolveOffset` 成功才表示该路径自身有值。
+- **跨进程同步**。一条充分的规则是调用方为整个库共享一把读写锁。解析、获取锚点和列举在
+  共享锁内执行，取值时一直持有到最后一次读完。创建、更新、复制和删除在排他锁内执行，
+  写值时一直持有到最后一次写完。不同路径也可能共用同一段树前缀。严格分阶段访问也可以。
+- **偏移访问**。调用方从解析前到最后一次访问结束，必须排除删除、替换和冲突写入。
+  这条规则跨线程、跨连接、跨进程。删除立即把分配还给 Nested Slot Boxes（NSB），
+  扩容搬迁时以新值替换旧值并立即归还旧分配。原偏移可以立即指向别的 key。
+  连接只登记写锁所有者身份，子进程须重新连接。
+- **树级删除**。`kvspaceDeltree` 在一个结构写入区间内遍历子树，直接解除命中节点的绑定。
+  不复制整棵子树的键名，不从根逐条查找。各值仍为独立分配，只把真实分配的起始偏移交给 NSB。
+  树节点保留供路径复用。该操作不提供写进程崩溃时的事务回滚。
 
-## 兼容性
+## 共享存储布局
 
-本分支有三类不兼容变化，旧环境必须重建或同步升级：
+主文件保存索引和连接槽，`.values.head` 保存 NSB 元数据，`.values.body` 保存值。
+新建库默认正文逻辑容量为 512 GiB，节点池预算 20 GiB。使用支持稀疏文件的 64 位环境。
+值区容量建库后固定，分配失败返回 `KVSPACE_BACKEND`，原绑定保持有效。键区按需增长。
+普通关闭只解除映射，重新连接沿用原有分配状态。
 
-- **shm store 布局**：共享头字段、退役环侧车 `.retirement` 与旧版本不同；旧 store
-  不能打开。magic 不承载版本号，按「只有一个 version、不向后兼容」处理：删除旧
-  store 后重建。
-- **`.gen` 旁路文件删除**：节点级 generation 是只写不读的死状态，连同
-  `generations_grow` / `generations_at` 一并移除；旧 store 遗留的 `.gen` 文件可以
-  直接删掉。anchor 用的版本号改由共享头的 `structure_epoch` 承担。
-- **anchor ABI**：`kvspaceResolveOffset` 的 anchor 参数由整数改为
-  `const kvspace_anchor_t *`。`NULL` 表示从根按绝对 key 解析；非零 anchor 表示从
-  该目录节点按相对后缀解析。跨仓调用方必须同步声明与调用点。
-- **常量归属**：`KVSPACE_PATH_SEP` 删除（与 `KVSPACE_DIR_INDEX_SUF` 重复）；
-  `KVSPACE_RUNTIME_MEMBER_SEP` 移到 `kvlangConstLanguage("KVLANG_RUNTIME_MEMBER_SEP")`；
-  两条 `KVSPACE_ERR_*` 删除——接口不再接收错误缓冲，错误信息由调用方按 return code
-  与自己的操作上下文组织。
-- **错误缓冲**：10 个存储符号删除 `(char *err, uint32_t cap)` 形参；输入指针改为
-  前置条件；`KVSPACE_CAPACITY` 的 errno 从 `ENOSPC` 改为 `ENOBUFS`。
-
-合并顺序：kvlang 的常量迁移与 anchor ABI 迁移先落地，再合并 kvspace，避免 kvlang
-的扩展与绑定点查询已删除的常量或按旧参数调用。
+旧库的布局不兼容。请为新库使用独立路径，需要保留的数据由旧程序导出后再导入。
+新库不创建 `.retirement` 文件，不启动后台回收线程。
 
 ## Build
+
+依赖 blockmalloc v0.2.1 和 nestedslotboxmalloc v0.2.1（五参数初始化），采用分离布局与
+`NESTEDSLOTBOXMALLOC_BIN_PACKING`。在同级目录有这两个仓库时可直接构建。
+独立检出可用 `./ci/deps.sh` 下载头文件，脚本打印实际提交并将头文件放在
+`build/dependencies/include`，查找顺序为下载目录、同级源码、系统目录。
 
 ```bash
 # 生产（17 个导出符号：13 存储 + 3 字节层 + 1 常量；内部符号隐藏）
@@ -127,8 +129,8 @@ include/kvspace/kvspace_xvalue.h   # 字节层：head 布局 + attr 读写（3 �
 include/kvspace/const.h            # 存储常量 + kvspaceConstStorage()
 src/kvspace.c                      # 公共存储入口、映射与树级拷贝删除
 src/kvspace_key.c                  # key 语法、双分隔符与 ART 寻址/扫描
-src/kvspace_xvalue_internal.c      # 值区分配回收（slotsbox）与退役环
-src/kvspace_recovery.c             # 跨进程槽位、写互斥与回收屏障
+src/kvspace_xvalue_internal.c      # 值头写入与 NSB 分配释放
+src/kvspace_recovery.c             # 跨进程写互斥与失效写者识别
 src/xvalue_head.c                  # 字节层实现
 src/const.c                        # 存储常量查找表
 cli/                               # kvspace CLI（Cargo）——只做存储子命令

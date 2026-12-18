@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#define SBO_DATA_SIZE (8UL * 64 * 64 * 64 * 64)
+#define VALUE_REGION_SIZE (8UL * 64 * 64 * 64 * 64)
 static int failures;
 #define CHECK(cond,...) \
     do { \
@@ -27,7 +27,7 @@ int main(void) {
         return 2;
     uint64_t off = 0;
     CHECK(kvspaceRealloc(h, "/v", 8, 5, &off) == KVSPACE_OK,"realloc create");
-    CHECK(off != 0, "realloc 返回 0 偏移（契约禁止）");
+    CHECK(off % 8 == 0, "record must be aligned");
     uint64_t created = off;
     uint64_t got = 0;
     CHECK(kvspaceResolveOffset(h, "/v", NULL, &got) ==
@@ -311,13 +311,13 @@ int main(void) {
                   KVSPACE_OK,
               "给 /only/ 补根值");
         CHECK(kvspaceListlen(h, "/only", &oc, &om) ==
-                  KVSPACE_NOT_INDEX,
-              "同名的值形态 /only 在同名目录有根值后应 NOT_INDEX");
+                  KVSPACE_MISSING,
+              "目录不会创建普通键 /only");
         CHECK(kvspaceMkindex(h, "/onlydot·") == KVSPACE_OK,
               "seed /onlydot·");
         CHECK(kvspaceListlen(h, "/onlydot", &oc, &om) ==
-                  KVSPACE_NOT_INDEX,
-              "同名的值形态 /onlydot 在同名 · 索引有根值后应 NOT_INDEX");
+                  KVSPACE_MISSING,
+              "目录不会创建普通键 /onlydot");
         CHECK(kvspaceMkindex(h, "/") == KVSPACE_OK, "seed /");
         kvspace_anchor_t root_anchor = {0};
         CHECK(kvspaceAnchorOf(h, "/", &root_anchor) == KVSPACE_OK,

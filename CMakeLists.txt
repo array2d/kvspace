@@ -27,9 +27,11 @@ target_include_directories(kvspace
         src
 )
 
-foreach(header IN ITEMS blockmalloc/blockmalloc.h slotsboxmalloc/slotsboxobj.h)
+foreach(header IN ITEMS blockmalloc/blockmalloc.h nestedslotboxmalloc/nestedslotboxmalloc.h)
     string(REGEX REPLACE "/[^/]+$" "" header_directory "${header}")
     set(pin_candidates
+        "${CMAKE_CURRENT_SOURCE_DIR}/build/dependencies/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../${header_directory}/include"
         "/usr/local/include"
         "/usr/include")
     find_path(KVSPACE_${header_directory}_INCLUDE_DIRECTORY
