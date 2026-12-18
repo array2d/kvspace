@@ -6,6 +6,7 @@
 #include <kvspace/kvspace.h>
 #include <kvspace/kvspace_xvalue.h>
 #include "kvspace_internal.h"
+#include "device_exchange.h"
 #include "kvspace_key.h"
 #include "kvspace_recovery.h"
 #include "kvspace_xvalue_internal.h"
@@ -24,7 +25,8 @@ static size_t kvspace_data_size = VALUE_REGION_SIZE;
 static uint8_t *storage_data_base(kvspace_t *store);
 static int realloc_key_locked(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor,
                               uint64_t body_length,
-                              uint64_t attribute_length, uint64_t *out_offset);
+                              uint64_t attribute_length, const device_descriptor_t *device,
+                              const void *attributes, uint64_t *out_offset);
 static inline void list_generation_bump(kvspace_t *store) {
     __atomic_add_fetch(&store->header->list_generation, 1ull, __ATOMIC_RELEASE);
 }
@@ -201,6 +203,9 @@ fail:
     return NULL;
 }
 static void close_shared_memory_store(kvspace_t *store) {
+#ifdef __linux__
+    device_exchange_close(store);
+#endif
     recovery_register_release(store);
     region_close(&store->region_adaptive_radix_tree);
     region_close(&store->region_header);
@@ -250,7 +255,7 @@ static int write_wire_locked(kvspace_t *store, const char *key, const uint8_t *w
     if (KVSPACE_XVALUE_HEAD_LEN + body + attributes != length)
         return KVSPACE_INVALID;
     uint64_t offset = 0;
-    int status = realloc_key_locked(store, key, (int)strlen(key), NULL, body, attributes, &offset);
+    int status = realloc_key_locked(store, key, (int)strlen(key), NULL, body, attributes, NULL, NULL, &offset);
     if (status != KVSPACE_OK)
         return status;
     uint8_t *base = storage_data_base(store);
@@ -271,6 +276,8 @@ static int copy_key_locked(kvspace_t *store, const char *source, const char *des
     int status = read_wire_locked(store, source, &raw, &raw_length);
     if (status != KVSPACE_OK)
         return status;
+    if (raw[offsetof(kvspaceXvalueHead, body_storage)] != KVSPACE_BODY_INLINE)
+        return KVSPACE_STORAGE_MISMATCH;
     uint8_t *temporary = malloc((size_t)raw_length);
     if (!temporary)
         return KVSPACE_BACKEND;
@@ -302,10 +309,11 @@ static int copy_tree_locked(kvspace_t *store, const char *source, const char *de
         subtree_key(destination_base, destination_base_length, source_base))
         return KVSPACE_INVALID;
     keyscan_t keys = {0};
-    subtree_visit_t visit = {.base = source_base, .length = source_base_length, .names = &keys};
-    if (visit_subtree_locked(store, &visit) != 0) {
+    subtree_visit_t visit = {.base = source_base, .length = source_base_length, .names = &keys, .require_inline = true};
+    subtree_visit_t target_visit = {.base = destination_base, .length = destination_base_length, .require_inline = true};
+    if (visit_subtree_locked(store, &visit) != 0 || visit_subtree_locked(store, &target_visit) != 0) {
         keyscan_free(&keys);
-        return KVSPACE_BACKEND;
+        return visit.device_found || target_visit.device_found ? KVSPACE_STORAGE_MISMATCH : KVSPACE_BACKEND;
     }
     char target[1024];
     for (int32_t i = 0; i < keys.count; i++) {
@@ -348,6 +356,7 @@ static uint8_t *storage_data_base(kvspace_t *store) {
 }
 static int realloc_key_locked(kvspace_t *store, const char *key, int length, const kvspace_anchor_t *anchor,
                               uint64_t body_length, uint64_t attribute_length,
+                              const device_descriptor_t *device, const void *attributes,
                               uint64_t *out_offset) {
     *out_offset = 0;
     if (attribute_length > UINT16_MAX)
@@ -365,6 +374,11 @@ static int realloc_key_locked(kvspace_t *store, const char *key, int length, con
     uint64_t old_header_value = location.node ? adaptive_radix_tree_value_load(location.node) : 0;
     if (ADAPTIVE_RADIX_TREE_VALUE_HAS(old_header_value)) {
         uint64_t offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(old_header_value);
+        if (device)
+            return KVSPACE_EXISTS;
+        const kvspaceXvalueHead *head = (const void *)(store->region_data.base + offset);
+        if (head->body_storage != KVSPACE_BODY_INLINE)
+            return KVSPACE_STORAGE_MISMATCH;
         uint64_t old_capacity = nestedslotboxmalloc_allocated_size(store->region_header.base, offset);
         if (need <= old_capacity) {
             storage_write_head(store->region_data.base + offset, body_length, attribute_length);
@@ -376,7 +390,19 @@ static int realloc_key_locked(kvspace_t *store, const char *key, int length, con
     if (offset == NESTEDSLOTBOXMALLOC_ALLOCATION_FAILURE)
         return KVSPACE_BACKEND;
     memset(store->region_data.base + offset + KVSPACE_XVALUE_HEAD_LEN, 0, (size_t)need - KVSPACE_XVALUE_HEAD_LEN);
-    storage_write_head(store->region_data.base + offset, body_length, attribute_length);
+    uint8_t *wire = store->region_data.base + offset;
+    storage_write_head(wire, body_length, attribute_length);
+    if (device) {
+        wire[offsetof(kvspaceXvalueHead, body_storage)] = KVSPACE_BODY_CUDA;
+        memcpy(wire + KVSPACE_XVALUE_HEAD_LEN, device, sizeof *device);
+        if (attribute_length)
+            memcpy(wire + KVSPACE_XVALUE_HEAD_LEN + body_length, attributes, attribute_length);
+        uint64_t effective_length;
+        if (kvspaceXvalueHeadEffectiveLen(wire, need, &effective_length)) {
+            release_value_allocation(store, offset);
+            return KVSPACE_INVALID;
+        }
+    }
     structure_seq_begin(store);
     status = bind_key(store, &location, key, length, offset);
     if (status != KVSPACE_OK) {
@@ -405,11 +431,59 @@ static int free_key_locked(kvspace_t *store, const char *key, int length, const 
             return status;
     }
     structure_seq_begin(store);
-    unbind_node_locked(store, location.node);
-    list_generation_bump(store);
+    status = unbind_node_locked(store, location.node);
+    if (status == KVSPACE_OK)
+        list_generation_bump(store);
     structure_seq_end(store);
-    return KVSPACE_OK;
+    return status;
 }
+#ifdef __linux__
+void device_unpublish(kvspace_t *store, const char *key, const device_descriptor_t *body) {
+    if (store_write_lock(store) != 0)
+        return;
+    const uint8_t *wire;
+    uint64_t length;
+    if (read_wire_locked(store, key, &wire, &length) == KVSPACE_OK &&
+        wire[offsetof(kvspaceXvalueHead, body_storage)] == KVSPACE_BODY_CUDA &&
+        !memcmp(wire + KVSPACE_XVALUE_HEAD_LEN, body, sizeof *body))
+        free_key_locked(store, key, (int)strlen(key), NULL);
+    store_write_unlock(store);
+}
+
+int device_publish(kvspace_t *store, const char *key, int descriptor, device_descriptor_t *body,
+                   const void *attributes, uint16_t attributes_length) {
+    if (!key_text_valid(key) || storage_is_index_key(key))
+        return KVSPACE_INVALID;
+    if (store_write_lock(store) != 0)
+        return KVSPACE_BACKEND;
+    int status = device_exchange_register(store, key, descriptor, body);
+    if (status == KVSPACE_OK) {
+        uint64_t offset;
+        status = realloc_key_locked(store, key, (int)strlen(key), NULL, sizeof *body, attributes_length, body, attributes, &offset);
+        if (status != KVSPACE_OK)
+            device_exchange_remove(body);
+    }
+    store_write_unlock(store);
+    return status;
+}
+
+int device_acquire(kvspace_t *store, const char *key, device_descriptor_t *body, int *descriptor) {
+    if (store_write_lock(store) != 0)
+        return KVSPACE_BACKEND;
+    const uint8_t *wire;
+    uint64_t length;
+    int status = read_wire_locked(store, key, &wire, &length);
+    if (status == KVSPACE_OK) {
+        const kvspaceXvalueHead *head = (const void *)wire;
+        if (head->body_storage != KVSPACE_BODY_CUDA)
+            status = KVSPACE_STORAGE_MISMATCH;
+        else
+            memcpy(body, wire + KVSPACE_XVALUE_HEAD_LEN, sizeof *body);
+    }
+    store_write_unlock(store);
+    return status == KVSPACE_OK ? device_exchange_open(body, descriptor) : status;
+}
+#endif
 static int makeindex_key_locked(kvspace_t *store, const char *key) {
     if (!key_text_valid(key))
         return KVSPACE_INVALID;
@@ -421,7 +495,7 @@ static int makeindex_key_locked(kvspace_t *store, const char *key) {
         return KVSPACE_OK;
     if (return_code != KVSPACE_MISSING)
         return return_code;
-    return realloc_key_locked(store, key, (int)strlen(key), NULL, 0, 0, &offset);
+    return realloc_key_locked(store, key, (int)strlen(key), NULL, 0, 0, NULL, NULL, &offset);
 }
 static int kvspace_data_source_name_path(const char *data_source_name, char *out, size_t out_size) {
     if (!data_source_name)
@@ -476,7 +550,7 @@ KVSPACE_PUBLIC int kvspaceRealloc(void *handle, const char *key, const kvspace_a
         return length;
     if (store_write_lock(store) != 0)
         return KVSPACE_BACKEND;
-    int status = realloc_key_locked(store, key, length, anchor, body_length, attribute_length, out_value_offset);
+    int status = realloc_key_locked(store, key, length, anchor, body_length, attribute_length, NULL, NULL, out_value_offset);
     store_write_unlock(store);
     return status;
 }

@@ -1,4 +1,5 @@
 #include <kvspace/kvspace.h>
+#include <kvspace/kvspace_xvalue.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,7 +89,8 @@ int main(void) {
         CHECK(wire[8] == 0 && wire[9] == 0, "attrslen 应为 0");
         {
             int zero = 1;
-            for (int i = 10; i < 16; i++)
+            CHECK(wire[10] == KVSPACE_BODY_INLINE, "inline body");
+            for (int i = 11; i < 16; i++)
                 if (wire[i] != 0)
                     zero = 0;
             CHECK(zero, "padding 必须全零");

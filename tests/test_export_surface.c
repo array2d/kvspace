@@ -1,10 +1,22 @@
 #include <kvspace/const.h>
+#ifdef KVSPACE_DEVICE_MEMORY
+#include <kvspace/kvspace_device.h>
+#define KVSPACE_EXPORT_COUNT 21U
+#else
+#define KVSPACE_EXPORT_COUNT 17U
+#endif
 #include <kvspace/kvspace.h>
 #include <kvspace/kvspace_xvalue.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 static const void *const exported_symbols[] = {
+#ifdef KVSPACE_DEVICE_MEMORY
+    (const void *)&kvspaceDeviceAllocate,
+    (const void *)&kvspaceDevicePublish,
+    (const void *)&kvspaceDeviceOpen,
+    (const void *)&kvspaceDeviceClose,
+#endif
     (const void *)&kvspaceConnect,
     (const void *)&kvspaceClose,
     (const void *)&kvspaceResolveOffset,
@@ -23,7 +35,7 @@ static const void *const exported_symbols[] = {
     (const void *)&kvspaceXvalueHeadEffectiveLen,
     (const void *)&kvspaceConstStorage,
 };
-_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == 17U,
+_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == KVSPACE_EXPORT_COUNT,
                "export surface changed: update this table and README together");
 int main(void) {
     for (size_t at = 0; at < sizeof(exported_symbols) / sizeof(exported_symbols[0]);

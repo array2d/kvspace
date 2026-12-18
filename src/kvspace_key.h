@@ -84,9 +84,11 @@ typedef struct {
     size_t length;
     keyscan_t *names;
     bool changed;
+    bool require_inline;
+    bool device_found;
 } subtree_visit_t;
 int visit_subtree_locked(kvspace_t *store, subtree_visit_t *visit);
-void unbind_node_locked(kvspace_t *store, adaptive_radix_tree_header_t *node);
+int unbind_node_locked(kvspace_t *store, adaptive_radix_tree_header_t *node);
 int resolve_root_locked(kvspace_t *store, const char *key, uint64_t *out_offset);
 int resolve_anchor(kvspace_t *store, const char *key, const kvspace_anchor_t *anchor, uint64_t *out_offset);
 int anchor_of_key(kvspace_t *store, const char *directory_key, kvspace_anchor_t *out_anchor);

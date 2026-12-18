@@ -49,6 +49,7 @@ typedef struct {
     size_t reserve;
 } shared_memory_region_t;
 struct kvspace {
+    struct device_exchange *device_exchange;
     shared_memory_region_t region_adaptive_radix_tree, region_header, region_data;
     kvspace_header_t *header;
     int recovery_slot;

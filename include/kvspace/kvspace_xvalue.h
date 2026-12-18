@@ -19,17 +19,20 @@
 extern "C" {
 #endif
 #define KVSPACE_XVALUE_HEAD_LEN 16u
-/* miaobyte, 2026-11-16, 最高, 固定 16 字节 head（结构体直接 memcpy + body + attr） */
+enum { KVSPACE_BODY_INLINE = 0, KVSPACE_BODY_CUDA = 1 };
+#define KVSPACE_DEVICE_DESCRIPTOR_BYTES 96u
 typedef struct kvspaceXvalueHead {
-    uint64_t bodylen;      /* body 区有效字节数；容量是存储后端的分配属性 */
-    uint16_t attrslen;     /* attr 区字节数（不含任何前缀）；上限 UINT16_MAX */
-    uint8_t  padding[6];   /* 必须为零；读取方遇到非零按非法处理 */
+    uint64_t bodylen;
+    uint16_t attrslen;
+    uint8_t body_storage;
+    uint8_t padding[5];
 } kvspaceXvalueHead;
 KVSPACE_STATIC_ASSERT(sizeof(kvspaceXvalueHead) == KVSPACE_XVALUE_HEAD_LEN,
                "XValue head must be exactly 16 bytes");
 KVSPACE_STATIC_ASSERT(offsetof(kvspaceXvalueHead, bodylen) == 0U, "bodylen@0");
 KVSPACE_STATIC_ASSERT(offsetof(kvspaceXvalueHead, attrslen) == 8U, "attrslen@8");
-KVSPACE_STATIC_ASSERT(offsetof(kvspaceXvalueHead, padding) == 10U, "padding@10");
+KVSPACE_STATIC_ASSERT(offsetof(kvspaceXvalueHead, body_storage) == 10U, "body_storage@10");
+KVSPACE_STATIC_ASSERT(offsetof(kvspaceXvalueHead, padding) == 11U, "padding@11");
 static inline uint64_t kvspaceXvalueHeadLen(const kvspaceXvalueHead *h) {
     return h->bodylen;
 }
@@ -45,10 +48,12 @@ static inline void kvspaceXvalueHeadSetAttrsLen(kvspaceXvalueHead *h, uint16_t v
 static inline int kvspaceXvalueHeadPaddingIsZero(const kvspaceXvalueHead *h) {
     return h->padding[0] == 0u && h->padding[1] == 0u &&
            h->padding[2] == 0u && h->padding[3] == 0u &&
-           h->padding[4] == 0u && h->padding[5] == 0u;
+           h->padding[4] == 0u;
 }
 static inline uint64_t kvspaceXvalueHeadTotalLen(const kvspaceXvalueHead *h) {
-    if (!kvspaceXvalueHeadPaddingIsZero(h))
+    if (!kvspaceXvalueHeadPaddingIsZero(h) ||
+        (h->body_storage != KVSPACE_BODY_INLINE &&
+         (h->body_storage != KVSPACE_BODY_CUDA || h->bodylen != KVSPACE_DEVICE_DESCRIPTOR_BYTES)))
         return 0;
     const uint64_t body = kvspaceXvalueHeadLen(h);
     const uint64_t attrs = kvspaceXvalueHeadAttrsLen(h);
@@ -62,7 +67,6 @@ static inline const uint8_t *kvspaceXvalueHeadAttrs(const uint8_t *wire) {
     return wire + KVSPACE_XVALUE_HEAD_LEN + (uint64_t)h->bodylen;
 }
 #define KVSPACE_XVALUE_ATTR_TAG_RETIRED_REALLEN 2u
-/* miaobyte, 2026-11-16, 最高, attr区的taglen/tag/valuelen/value，按tlv编码的字节格式布局 */
 int kvspaceXvalueGetAttr(const uint8_t *wire, uint64_t wire_len, uint8_t tag,
                           const uint8_t **out_data, uint16_t *out_len);
 int kvspaceXvalueSetAttr(uint8_t *wire, uint64_t wire_capacity, uint8_t tag,

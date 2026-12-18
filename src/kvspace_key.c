@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "kvspace_key.h"
+#include "device_exchange.h"
 #include "kvspace_recovery.h"
 #include "kvspace_xvalue_internal.h"
 #include <limits.h>
@@ -824,11 +825,20 @@ static int visit_subtree_node(kvspace_t *store, int32_t node_id, char *buffer, i
     if (ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(node_header))) {
         buffer[buffer_position] = 0;
         if (subtree_key(visit->base, visit->length, buffer) && !reserved_meta_path(buffer)) {
+            if (visit->require_inline) {
+                uint64_t offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(adaptive_radix_tree_value_load(node_header));
+                const kvspaceXvalueHead *head = (const void *)(store->region_data.base + offset);
+                if (head->body_storage != KVSPACE_BODY_INLINE) {
+                    visit->device_found = true;
+                    return -1;
+                }
+            }
             if (visit->names) {
                 if (keyscan_add_name(visit->names, buffer, (size_t)buffer_position) != 0)
                     return -1;
-            } else {
-                unbind_node_locked(store, node_header);
+            } else if (!visit->require_inline) {
+                if (unbind_node_locked(store, node_header) != KVSPACE_OK)
+                    return -1;
                 visit->changed = true;
             }
         }
@@ -901,10 +911,25 @@ int visit_subtree_locked(kvspace_t *store, subtree_visit_t *visit) {
                                             buffer, sizeof buffer, &position);
     return visit_subtree_node(store, node, buffer, position, sizeof buffer, visit);
 }
-void unbind_node_locked(kvspace_t *store, adaptive_radix_tree_header_t *node) {
-    uint64_t value = adaptive_radix_tree_value_load(node);
+int unbind_node_locked(kvspace_t *store, adaptive_radix_tree_header_t *node) {
+    uint64_t offset = ADAPTIVE_RADIX_TREE_VALUE_OFFSET(adaptive_radix_tree_value_load(node));
+    const uint8_t *wire = store->region_data.base + offset;
+    const kvspaceXvalueHead *head = (const void *)wire;
+    if (head->body_storage == KVSPACE_BODY_CUDA) {
+#ifdef __linux__
+        device_descriptor_t body;
+        if (!kvspaceXvalueHeadTotalLen(head))
+            return KVSPACE_INVALID;
+        memcpy(&body, wire + KVSPACE_XVALUE_HEAD_LEN, sizeof body);
+        if (device_exchange_remove(&body) != KVSPACE_OK)
+            return KVSPACE_BACKEND;
+#else
+        return KVSPACE_STORAGE_MISMATCH;
+#endif
+    }
     adaptive_radix_tree_value_store(node, 0);
-    release_value_allocation(store, ADAPTIVE_RADIX_TREE_VALUE_OFFSET(value));
+    release_value_allocation(store, offset);
+    return KVSPACE_OK;
 }
 static int anchor_offset_valid(kvspace_t *store, uint64_t offset,
                                int32_t *out_id) {

@@ -5,6 +5,7 @@ KVSpace 的存储层实现：一个 `.so`，两个层次，互不越界。
 | 层 | 头 | 符号 |
 |---|---|---|
 | 存储 ABI | `kvspace.h` | 13 个：Connect / Close / XvalueInProcessAddress / ResolveOffset / AnchorOf / Realloc / Free / Cp / Mkindex / Deltree / Cpdir / Listlen / List |
+| 显存共享 | `kvspace_device.h` | Linux 检测到 CUDA 开发头和驱动库时导出 DeviceAllocate / DevicePublish / DeviceOpen / DeviceClose |
 | 字节层 | `kvspace_xvalue.h` | 3 个：XvalueGetAttr / XvalueSetAttr / XvalueHeadEffectiveLen |
 | 存储常量 | `const.h` | 1 个：`kvspaceConstStorage` |
 
@@ -20,7 +21,7 @@ kvspace 是存储层，它不认识 langtype 这个词；把语言概念写进�
 一条 XValue wire 对 kvspace 只是**字节**：
 
 ```
-[bodylen:u64 LE@0][attrslen:u16 LE@8][padding:6@10-15]
+[bodylen:u64 LE@0][attrslen:u16 LE@8][body_storage:u8@10][padding:5@11-15]
 [body @16..16+bodylen][attr @16+bodylen..]
 
 record = [tag:u8][len:u16 LE][data]；attr 区无长度前缀（长度只在 head 里）
@@ -29,6 +30,18 @@ record = [tag:u8][len:u16 LE][data]；attr 区无长度前缀（长度只在 hea
 `tag 1` 在这里只是一个编号，内容对存储层不透明。唯一的例外是 tag 2（已退役的
 reallen）：**任何读写路径见到它都必须拒**——那是「写读双方对格式理解不一致」的证据，
 属线格式契约而非语言语义。见 `kvspace_xvalue.h` 的 `GetAttr`/`SetAttr` 注释。
+
+## 显存共享
+
+Linux 构建自动检测 `CUDA_HOME/include/cuda.h` 和 `libcuda`。在同一主机、同一用户、同一网络命名空间中，使用同一块支持 CUDA 虚拟内存管理的设备。每个调用线程先设置当前 CUDA 上下文。
+
+`body_storage = 0` 表示内联字节，`1` 表示 CUDA 显存。显存 body 固定 96 字节，包含 64 字节的 KVSpace 跨进程句柄、16 字节设备标识、8 字节偏移和 8 字节逻辑长度。句柄定位发布连接持有的分配。Linux 通过本地套接字传递文件描述符。设备地址只在当前映射内有效。
+
+1. `kvspaceDeviceAllocate` 分配清零的共享显存，返回本地映射。写入后调用 `kvspaceDevicePublish` 发布到新键。发布会等待当前上下文的工作完成。
+2. `kvspaceDeviceOpen` 从键获得独立映射。调用方协调发布后的跨进程读写。可将映射显式发布到另一个新键。普通 `Realloc`、`Cp`、`Cpdir` 遇到显存值返回 `KVSPACE_STORAGE_MISMATCH`。
+3. 每个映射都要在原上下文调用一次 `kvspaceDeviceClose`。关闭前停止提交使用该地址的工作。关闭会等待已提交工作完成，映射独立于存储连接。
+4. `kvspaceFree`、`kvspaceDeltree` 和发布连接正常关闭会撤下相应键。已打开的映射继续有效。最后一个发布引用和本地映射释放后，驱动回收显存。
+5. 发布进程异常退出后，残留键的打开请求返回 `KVSPACE_DEVICE_EXPIRED`。用 `kvspaceFree` 清除残留键后可重新发布。直接复制描述符无法续期。进程启动应使用独立可执行程序，避免在初始化 CUDA 后通过 fork 继承运行状态。
 
 ## 常量
 
@@ -104,7 +117,7 @@ Go/Python/Rust 扩展运行期取，免去硬编码裸字面量。运行期成�
 `build/dependencies/include`，查找顺序为下载目录、同级源码、系统目录。
 
 ```bash
-# 生产（17 个导出符号：13 存储 + 3 字节层 + 1 常量；内部符号隐藏）
+# 生产（基础 17 个导出符号，启用显存共享时共 21 个；内部符号隐藏）
 cmake -S . -B build -DBUILD_TESTING=OFF
 cmake --build build -j
 

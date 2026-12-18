@@ -81,6 +81,16 @@ static void check_attr_record(const uint8_t *wire, uint64_t total,
               "getAttr data differs from langtype text");
 }
 int main(void) {
+    kvspaceXvalueHead device = {.bodylen = KVSPACE_DEVICE_DESCRIPTOR_BYTES,
+                                .attrslen = 7, .body_storage = KVSPACE_BODY_CUDA};
+    CHECK(kvspaceXvalueHeadTotalLen(&device) == 119, "device wire length");
+    device.padding[4] = 1;
+    CHECK(kvspaceXvalueHeadTotalLen(&device) == 0, "nonzero reserved byte");
+    device.padding[4] = 0;
+    device.bodylen--;
+    CHECK(kvspaceXvalueHeadTotalLen(&device) == 0, "short device descriptor");
+    device.body_storage = 2;
+    CHECK(kvspaceXvalueHeadTotalLen(&device) == 0, "unknown storage");
     char dir[] = "/tmp/kvspace-xvalue-layout-XXXXXX";
     if (!mkdtemp(dir))
         return 2;
