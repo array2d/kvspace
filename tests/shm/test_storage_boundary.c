@@ -171,7 +171,7 @@ int main(void) {
     {
         static const char *invalid_keys[] = {
             "abc",       "abc/def",    "abc/",        "/a//b",
-            "/a··b",     "/a·/b",      "/a/·b",       "/.kvspace-meta",
+            "/.kvspace-meta",
             "/.kvspace-meta/x",
         };
         for (size_t i = 0;
@@ -184,13 +184,11 @@ int main(void) {
                   invalid_keys[i], (unsigned long long)offset);
         }
         uint64_t meta_offset = 0;
-        CHECK(kvspaceRealloc(kv, "/.kvspace-meta·x", NULL, 1, 0, &meta_offset) == KVSPACE_OK,"/.kvspace-meta·x must be writable");
-        CHECK(resolve(kv, "/.kvspace-meta·x", &ignored) == KVSPACE_OK,
-              "/.kvspace-meta·x must resolve after write");
+        CHECK(kvspaceRealloc(kv, "/.kvspace-meta.x", NULL, 1, 0, &meta_offset) == KVSPACE_OK,"/.kvspace-meta.x must be writable");
+        CHECK(resolve(kv, "/.kvspace-meta.x", &ignored) == KVSPACE_OK,
+              "/.kvspace-meta.x must resolve after write");
         CHECK(kvspaceDeltree(kv, "") == KVSPACE_INVALID,
               "deltree empty key must be INVALID");
-        CHECK(kvspaceDeltree(kv, "·") == KVSPACE_INVALID,
-              "deltree bare dot separator must be INVALID");
         CHECK(kvspaceDeltree(kv, "abc/def") == KVSPACE_INVALID,
               "deltree relative key must be INVALID");
         CHECK(kvspaceDeltree(kv, "/a//b") == KVSPACE_INVALID,
@@ -207,8 +205,8 @@ int main(void) {
     }
     {
         uint64_t offset = 0;
-        CHECK(kvspaceRealloc(kv, "/k/a·f", NULL, 1, 0, &offset) ==
-                  KVSPACE_OK,"seed /k/a·f");
+        CHECK(kvspaceRealloc(kv, "/k/aa/f", NULL, 1, 0, &offset) ==
+                  KVSPACE_OK,"seed /k/aa/f");
         CHECK(kvspaceRealloc(kv, "/k/z/q", NULL, 1, 0, &offset) ==
                   KVSPACE_OK,"seed /k/z/q");
         int64_t count = -1;
@@ -232,57 +230,66 @@ int main(void) {
                               &generation) == KVSPACE_OK,"list fetch /k/");
             CHECK(raw_count == 2, "raw list /k/ count %u != 2",
                   (unsigned)raw_count);
-            CHECK(list_name_present(buffer, length, "a·"),
-                  "list /k/ missing \"a·\"");
+            CHECK(list_name_present(buffer, length, "aa/"),
+                  "list /k/ missing \"aa/\"");
             CHECK(list_name_present(buffer, length, "z/"),
                   "list /k/ missing \"z/\"");
             free(buffer);
         }
         count = -1;
         max_len = 0;
-        CHECK(kvspaceListlen(kv, "/k/a·", &count, &max_len) ==
-                  KVSPACE_OK,"listlen /k/a·");
-        CHECK(count == 1, "listlen /k/a· count %lld != 1", (long long)count);
-        CHECK(max_len == 1, "listlen /k/a· max_len %u != 1", (unsigned)max_len);
+        CHECK(kvspaceListlen(kv, "/k/aa/", &count, &max_len) ==
+                  KVSPACE_OK,"listlen /k/aa/");
+        CHECK(count == 1, "listlen /k/aa/ count %lld != 1", (long long)count);
+        CHECK(max_len == 1, "listlen /k/aa/ max_len %u != 1", (unsigned)max_len);
         length = 0;
         raw_count = 0;
         generation = 0;
-        CHECK(kvspaceList(kv, "/k/a·", NULL, 0, &length, &raw_count,
-                          &generation) == KVSPACE_OK,"list probe /k/a·");
+        CHECK(kvspaceList(kv, "/k/aa/", NULL, 0, &length, &raw_count,
+                          &generation) == KVSPACE_OK,"list probe /k/aa/");
         CHECK(count == (int64_t)raw_count,
-              "listlen /k/a· count %lld != raw list count %u",
+              "listlen /k/aa/ count %lld != raw list count %u",
               (long long)count, (unsigned)raw_count);
         buffer = malloc(length ? length : 1);
-        CHECK(buffer != NULL, "list buffer alloc /k/a·");
+        CHECK(buffer != NULL, "list buffer alloc /k/aa/");
         if (buffer) {
-            CHECK(kvspaceList(kv, "/k/a·", buffer, length, &length, &raw_count,
-                              &generation) == KVSPACE_OK,"list fetch /k/a·");
-            CHECK(raw_count == 1, "raw list /k/a· count %u != 1",
+            CHECK(kvspaceList(kv, "/k/aa/", buffer, length, &length, &raw_count,
+                              &generation) == KVSPACE_OK,"list fetch /k/aa/");
+            CHECK(raw_count == 1, "raw list /k/aa/ count %u != 1",
                   (unsigned)raw_count);
             CHECK(list_name_present(buffer, length, "f"),
-                  "list /k/a· missing \"f\"");
+                  "list /k/aa/ missing \"f\"");
             free(buffer);
         }
-        CHECK(kvspaceMkindex(kv, "/k/a·") == KVSPACE_OK, "mkindex /k/a·");
-        CHECK(kvspaceFree(kv, "/k/a·", NULL) == KVSPACE_HAS_CHILDREN,
-              "free non-empty · index must return HAS_CHILDREN");
+        CHECK(kvspaceMkindex(kv, "/k/aa/") == KVSPACE_OK, "mkindex /k/aa/");
+        CHECK(kvspaceFree(kv, "/k/aa/", NULL) == KVSPACE_HAS_CHILDREN,
+              "free non-empty index must return HAS_CHILDREN");
         CHECK(kvspaceCpdir(kv, "/k/", "/k_copy/") == KVSPACE_OK,
               "cpdir /k/ -> /k_copy/");
-        CHECK(resolve(kv, "/k_copy/a·f", &ignored) == KVSPACE_OK,
-              "cpdir must copy · member subtree /k_copy/a·f");
+        CHECK(resolve(kv, "/k_copy/aa/f", &ignored) == KVSPACE_OK,
+              "cpdir must copy subtree /k_copy/aa/f");
         CHECK(resolve(kv, "/k_copy/z/q", &ignored) == KVSPACE_OK,
               "cpdir must copy / subtree /k_copy/z/q");
-        CHECK(kvspaceCpdir(kv, "/k/a·", "/k_dot·") == KVSPACE_OK,
-              "cpdir · index /k/a· -> /k_dot·");
-        CHECK(resolve(kv, "/k_dot·f", &ignored) == KVSPACE_OK,
-              "cpdir · index must produce /k_dot·f");
+        CHECK(kvspaceCpdir(kv, "/k/aa/", "/k_nested/") == KVSPACE_OK,
+              "cpdir index /k/aa/ -> /k_nested/");
+        CHECK(resolve(kv, "/k_nested/f", &ignored) == KVSPACE_OK,
+              "cpdir index must produce /k_nested/f");
         CHECK(kvspaceCpdir(kv, "/k/z/", "/k/") == KVSPACE_INVALID,
               "cpdir child -> ancestor must be INVALID");
         CHECK(kvspaceCpdir(kv, "/k/", "/k/z/") == KVSPACE_INVALID,
               "cpdir ancestor -> child must be INVALID");
         CHECK(resolve(kv, "/k/z/q", &ignored) == KVSPACE_OK &&
-                  resolve(kv, "/k/a·f", &ignored) == KVSPACE_OK,
+                  resolve(kv, "/k/aa/f", &ignored) == KVSPACE_OK,
               "/k/ subtree must survive rejected overlapping cpdir");
+        CHECK(kvspaceRealloc(kv, "/k/aa·f", NULL, 1, 0, &offset) == KVSPACE_OK,
+              "seed sibling with shared prefix");
+        CHECK(kvspaceMkindex(kv, "/k/aa·") == KVSPACE_INVALID, "index must end in slash");
+        CHECK(kvspaceCpdir(kv, "/k/aa/", "/copy/") == KVSPACE_OK, "copy subtree");
+        CHECK(resolve(kv, "/copy/f", &ignored) == KVSPACE_OK &&
+              resolve(kv, "/copy·f", &ignored) == KVSPACE_MISSING, "copy crossed path boundary");
+        CHECK(kvspaceDeltree(kv, "/k/aa/") == KVSPACE_OK, "delete subtree");
+        CHECK(resolve(kv, "/k/aa/f", &ignored) == KVSPACE_MISSING &&
+              resolve(kv, "/k/aa·f", &ignored) == KVSPACE_OK, "delete crossed path boundary");
     }
     t_close(kv);
     char command[256];

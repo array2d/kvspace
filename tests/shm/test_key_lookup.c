@@ -18,15 +18,12 @@ static int failures;
     } while (0)
 #define KEY_LIMIT 1024
 static const char meta_root[] = "/.kvspace-meta";
-static const char *const adjacent_pairs[] = {"//", "/\xC2\xB7", "\xC2\xB7/",
-                                             "\xC2\xB7\xC2\xB7"};
 static int expect_valid(const char *key) {
     size_t length = strlen(key);
     if (length == 0 || length >= KEY_LIMIT || key[0] != '/')
         return 0;
-    for (size_t i = 0; i < sizeof adjacent_pairs / sizeof adjacent_pairs[0]; i++)
-        if (strstr(key, adjacent_pairs[i]))
-            return 0;
+    if (strstr(key, "//"))
+        return 0;
     size_t root_length = sizeof meta_root - 1;
     if (strncmp(key, meta_root, root_length) == 0 &&
         (key[root_length] == 0 || key[root_length] == '/'))
@@ -37,11 +34,8 @@ static int expect_valid_suffix(const char *suffix, size_t anchor_depth) {
     size_t length = strlen(suffix);
     if (anchor_depth + length >= KEY_LIMIT)
         return 0;
-    if (suffix[0] == '/' || strncmp(suffix, "\xC2\xB7", 2) == 0)
+    if (suffix[0] == '/' || strstr(suffix, "//"))
         return 0;
-    for (size_t i = 0; i < sizeof adjacent_pairs / sizeof adjacent_pairs[0]; i++)
-        if (strstr(suffix, adjacent_pairs[i]))
-            return 0;
     size_t name_length = sizeof meta_root - 2;
     if (anchor_depth == 1 && strncmp(suffix, meta_root + 1, name_length) == 0 &&
         (suffix[name_length] == 0 || suffix[name_length] == '/'))
@@ -129,8 +123,8 @@ static void fill_key(char *key, size_t length) {
 static void test_key_validity(void *h) {
     static const unsigned char alphabet[] = {'/', 0xC2, 0xB7, 'a'};
     for_each_text(alphabet, 4, 8, visit_root, h, NULL);
-    static const char *const tails[] = {"", "/", "/x", "\xC2\xB7", "\xC2\xB7x", "x",
-                                        "//", "/\xC2\xB7", "-x", "/x/"};
+    static const char *const tails[] = {"", "/", "/x", "é", "éx", "x",
+                                        "//", "/é", "-x", "/x/"};
     char key[KEY_LIMIT + 64];
     for (size_t prefix = 1; prefix <= sizeof meta_root - 1; prefix++)
         for (size_t t = 0; t < sizeof tails / sizeof tails[0]; t++) {
@@ -145,7 +139,7 @@ static void test_key_validity(void *h) {
         key[length - 1] = '/';
         check_root_key(h, key);
         fill_key(key, length);
-        memcpy(key + length - 2, "\xC2\xB7", 2);
+        memcpy(key + length - 2, "é", 2);
         check_root_key(h, key);
         fill_key(key, length);
         key[length - 1] = (char)0xC2;
@@ -162,8 +156,7 @@ static void test_key_validity(void *h) {
     fill_key(key, KEY_LIMIT);
     CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &off) == KVSPACE_INVALID, "长度 %d 的 key 写入必须 INVALID", KEY_LIMIT);
     CHECK(kvspaceFree(h, key, NULL) == KVSPACE_INVALID, "长度 %d 的 key 删除必须 INVALID", KEY_LIMIT);
-    static const char *const invalid_keys[] = {"", "a", "a/b", "//", "/a//b", "/a/\xC2\xB7" "b",
-                                               "/a\xC2\xB7\xC2\xB7" "b", "\xC2\xB7" "a",
+    static const char *const invalid_keys[] = {"", "a", "a/b", "//", "/a//b",
                                                "/.kvspace-meta", "/.kvspace-meta/x"};
     for (size_t i = 0; i < sizeof invalid_keys / sizeof invalid_keys[0]; i++) {
         CHECK(kvspaceRealloc(h, invalid_keys[i], NULL, 1, 0, &off) == KVSPACE_INVALID,
@@ -173,9 +166,8 @@ static void test_key_validity(void *h) {
         CHECK(kvspaceResolveOffset(h, invalid_keys[i], NULL, &off) == KVSPACE_INVALID,
               "非法 key #%zu 解析必须 INVALID", i);
     }
-    static const char *const valid_keys[] = {"/v", "/v/a", "/v\xC2\xB7" "m", "/v/a\xC2\xB7" "m/b",
-                                             "/.kvspace-metax", "/.kvspace-meta\xC2\xB7" "x",
-                                             "/v/\xC2" "a", "/v/\xB7" "a"};
+    static const char *const valid_keys[] = {"/v", "/v/a", "/v··m", "/v/a·/b", "/v/·b",
+                                             "/.kvspace-metax", "/.kvspace-meta·x", "/中文/字段"};
     for (size_t i = 0; i < sizeof valid_keys / sizeof valid_keys[0]; i++) {
         uint64_t written = 0, found = 0;
         CHECK(kvspaceResolveOffset(h, valid_keys[i], NULL, &found) == KVSPACE_MISSING,
@@ -207,7 +199,7 @@ static void test_suffix_validity(void *h) {
         return;
     for_each_text(alphabet, 4, 7, visit_suffix, h, &root_anchor);
     for_each_text(alphabet, 4, 7, visit_suffix, h, &nested_anchor);
-    static const char *const tails[] = {"", "/", "/x", "\xC2\xB7", "\xC2\xB7x", "x", "//"};
+    static const char *const tails[] = {"", "/", "/x", "é", "éx", "x", "//"};
     char suffix[KEY_LIMIT + 64];
     for (size_t prefix = 1; prefix <= sizeof meta_root - 2; prefix++)
         for (size_t t = 0; t < sizeof tails / sizeof tails[0]; t++) {
@@ -221,7 +213,7 @@ static void test_suffix_validity(void *h) {
         suffix[length] = 0;
         check_suffix(h, &root_anchor, suffix);
         check_suffix(h, &nested_anchor, suffix);
-        memcpy(suffix + length - 2, "\xC2\xB7", 2);
+        memcpy(suffix + length - 2, "é", 2);
         check_suffix(h, &root_anchor, suffix);
         check_suffix(h, &nested_anchor, suffix);
     }
@@ -283,10 +275,8 @@ static void test_lookup_matches_writes(void *h) {
     enum { KEYS = 3000 };
     static char keys[KEYS][72];
     static uint64_t offsets[KEYS];
-    static const char *const separators[] = {"/", "\xC2\xB7"};
     for (int i = 0; i < KEYS; i++) {
-        snprintf(keys[i], sizeof keys[i], "/t/%d%sn%d%sleaf-%d", i % 7, separators[i % 2],
-                 (i / 7) % 61, separators[(i / 3) % 2], i);
+        snprintf(keys[i], sizeof keys[i], "/t/%d/n%d/leaf-%d", i % 7, (i / 7) % 61, i);
         CHECK(kvspaceRealloc(h, keys[i], NULL, (uint64_t)(1 + i % 5), 0, &offsets[i]) == KVSPACE_OK,
               "realloc %s", keys[i]);
     }

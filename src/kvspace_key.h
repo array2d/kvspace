@@ -2,9 +2,8 @@
 #define KVSPACE_KEY_H
 #include "kvspace_internal.h"
 #include <stdint.h>
-enum separator_kind { SEPARATOR_SLASH = 0, SEPARATOR_DOT = 1, SEPARATOR_COUNT = 2, SEPARATOR_NONE = -1 };
-typedef struct { const char bytes[3]; uint8_t length; } separator_entry_t;
-extern const separator_entry_t separator_table[SEPARATOR_COUNT];
+#include <kvspace/const.h>
+#define KVSPACE_PATH_SEPARATOR (KVSPACE_DIR_INDEX_SUF[0])
 enum { ADAPTIVE_RADIX_TREE_N4 = 0,
        ADAPTIVE_RADIX_TREE_N16 = 1,
        ADAPTIVE_RADIX_TREE_N48 = 2,
@@ -57,9 +56,6 @@ void structure_seq_end(kvspace_t *store);
 uint64_t structure_seq_read_begin(kvspace_t *store);
 bool structure_seq_read_retry(const kvspace_t *store, uint64_t before);
 
-enum separator_kind separator_at(const char *text, size_t index, size_t length);
-enum separator_kind ending_separator(const char *text, size_t length);
-int separator_length(enum separator_kind kind);
 int reserved_meta_path(const char *key);
 int key_text_valid(const char *key);
 size_t subtree_base_length(const char *path, size_t length);

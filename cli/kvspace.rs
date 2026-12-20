@@ -169,7 +169,7 @@ fn get(kv: *mut c_void, key: &str) -> Vec<u8> {
 }
 
 fn dir_form(prefix: &str) -> String {
-    if prefix.ends_with('/') || prefix.ends_with('·') {
+    if prefix.ends_with('/') {
         prefix.to_string()
     } else {
         format!("{}/", prefix)
@@ -219,10 +219,7 @@ fn list_names(kv: *mut c_void, prefix: &str) -> Vec<String> {
 }
 
 fn join_path(parent: &str, child: &str) -> String {
-    if parent == "/" {
-        return format!("/{}", child);
-    }
-    if parent.ends_with('/') || parent.ends_with('·') {
+    if parent.ends_with('/') {
         return format!("{}{}", parent, child);
     }
     format!("{}/{}", parent, child)
@@ -440,7 +437,7 @@ fn fprint_tree(kv: *mut c_void, prefix: &str, indent: &str) {
         let last = i == n - 1;
         let branch = if last { "└── " } else { "├── " };
         let next_indent = format!("{}{}", indent, if last { "    " } else { "│   " });
-        if c.ends_with('/') || c.ends_with('·') {
+        if c.ends_with('/') {
             println!("{}{}{}", indent, branch, c);
             fprint_tree(kv, &full, &next_indent);
         } else {

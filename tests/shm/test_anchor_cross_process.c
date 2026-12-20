@@ -364,16 +364,16 @@ int main(void) {
     {
         uint8_t dbody[2] = {0x5a, 0x5b};
         uint64_t x_offset = 0;
-        CHECK(kvspaceMkindex(h, "/m·") == KVSPACE_OK,"mkindex /m·");
-        CHECK(kvspaceRealloc(h, "/m·x", NULL, sizeof dbody, 0, &x_offset) == KVSPACE_OK,"realloc /m·x");
+        CHECK(kvspaceMkindex(h, "/目录/") == KVSPACE_OK,"mkindex /目录/");
+        CHECK(kvspaceRealloc(h, "/目录/x", NULL, sizeof dbody, 0, &x_offset) == KVSPACE_OK,"realloc /目录/x");
         if (base)
             memcpy(base + x_offset + KVSPACE_XVALUE_HEAD_LEN, dbody,
                    sizeof dbody);
         kvspace_anchor_t anchor = {0};
-        CHECK(kvspaceAnchorOf(h, "/m·", &anchor) == KVSPACE_OK,"anchor_of /m·");
+        CHECK(kvspaceAnchorOf(h, "/目录/", &anchor) == KVSPACE_OK,"anchor_of /目录/");
         CHECK(run_child_relative(dsn, h, &anchor, "x", x_offset, dbody,
                                  sizeof dbody) == 0,
-              "dot separator anchor relative resolve failed across process");
+              "UTF-8 directory anchor relative resolve failed across process");
     }
     {
         uint8_t pbody[4] = {1, 2, 3, 4};
