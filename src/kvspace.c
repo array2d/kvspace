@@ -399,7 +399,7 @@ static int free_key_locked(kvspace_t *store, const char *key, int length, const 
         return status;
     if (!location.node || !ADAPTIVE_RADIX_TREE_VALUE_HAS(adaptive_radix_tree_value_load(location.node)))
         return KVSPACE_MISSING;
-    if (!length || ending_separator(key, (size_t)length) != SEPARATOR_NONE) {
+    if (!length || key[length - 1] == KVSPACE_PATH_SEPARATOR) {
         status = storage_has_children(store, location.node);
         if (status != KVSPACE_OK)
             return status;

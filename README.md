@@ -10,8 +10,7 @@ KVSpace 的存储层实现：一个 `.so`，两个层次，互不越界。
 
 **语言层不在这里**：langtype（tag 1）、wire 构造器、坐标段比较器、kind 常量
 都在 kvlang 仓的 `libkvlang_xvalue.so`（`kvlangxvalue/kvlangxvalue.h`，常量查询在同头声明）。
-**本仓不导出任何 kind 常量**——`const.h` 只有 2 个存储常量（目录索引后缀、成员分隔符），
-语言层的 `KVLANG_KIND_*` 一个都不在这里。
+`const.h` 只定义目录索引后缀 `/`。
 kvspace 是存储层，它不认识 langtype 这个词；把语言概念写进存储头，等于让存储层依赖
 语言层——那样的 kvspace 就不能被别的语言复用，也不能被独立替换。
 
@@ -32,10 +31,8 @@ reallen）：**任何读写路径见到它都必须拒**——那是「写读双
 
 ## 常量
 
-`include/kvspace/const.h` 是**存储**常量的唯一定义处：目录索引后缀 `/` 与成员分隔符
-`·`。`kvspaceConstStorage("KVSPACE_MEMBER_SEP")` → `"·"`，供
-Go/Python/Rust 扩展运行期取，免去硬编码裸字面量。运行期成员分隔符 `‥` 属于语言层，
-已移到 `kvlangConstLanguage("KVLANG_RUNTIME_MEMBER_SEP")`。
+`include/kvspace/const.h` 定义唯一的路径分隔符 `/`。
+`kvspaceConstStorage("KVSPACE_DIR_INDEX_SUF")` 返回 `"/"`，查询未定义的常量返回 `NULL`。
 
 语言常量（`int64`/`char/utf8`/`stringkeymap`/`rwir`/…）走另一个入口
 `kvlangConstLanguage`——同一个函数返回两种层的东西，等于把「这个名字属于哪层」
@@ -56,8 +53,10 @@ Go/Python/Rust 扩展运行期取，免去硬编码裸字面量。运行期成�
 - 返回码：`OK=0`；`INVALID=-EINVAL`、`MISSING=-ENOENT`、
   `ANCHOR_INVALID=-ESTALE`、`CAPACITY=-ENOBUFS`、`NOT_INDEX=-ENOTDIR`、
   `HAS_CHILDREN=-ENOTEMPTY`、`BACKEND=-EIO`。
-- **key 语法**：绝对 key 以 `/` 开头；分隔符只有 `/` 与 `·`；末字节是分隔符的
-  key 是目录（索引），否则是值；相邻分隔符、长度 ≥1024 一律 `INVALID`。
+- **key 语法**。绝对路径以 `/` 开头。只有 `/` 划分层级，末尾的 `/` 标识目录。
+  连续的 `//` 和长度达到 1024 字节的路径会返回 `INVALID`。
+  枚举、复制和删除子树使用相同的层级边界。旧的成员分隔符现在属于普通名称字符。
+  依赖旧分隔符的调用方须更新路径，已有键不会自动迁移。
 - `kvspaceResolveOffset`、`kvspaceRealloc`、`kvspaceFree` 的第三个参数均为 `const kvspace_anchor_t *anchor`。
   写接口的二进制签名已变化，所有调用方需要用新头文件重新编译。传入同一存储实例签发的原始锚点，不能自行修改字段。
   空后缀表示目录自身。删除后原锚点仍代表该路径，非空后缀可以创建新成员，不会隐式创建父目录的值。
@@ -131,7 +130,7 @@ include/kvspace/kvspace.h          # 权威存储 ABI 头（13 符号）
 include/kvspace/kvspace_xvalue.h   # 字节层：head 布局 + attr 读写（3 符号）
 include/kvspace/const.h            # 存储常量 + kvspaceConstStorage()
 src/kvspace.c                      # 公共存储入口、映射与树级拷贝删除
-src/kvspace_key.c                  # key 语法、双分隔符与 ART 寻址/扫描
+src/kvspace_key.c                  # key 语法、目录层级与 ART 寻址/扫描
 src/kvspace_xvalue_internal.c      # 值头写入与 NSB 分配释放
 src/kvspace_recovery.c             # 跨进程写互斥与失效写者识别
 src/xvalue_head.c                  # 字节层实现

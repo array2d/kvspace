@@ -15,9 +15,6 @@
 static adaptive_radix_tree_header_t *adaptive_radix_tree_header(kvspace_t *store, int32_t id);
 static int shared_prefix_length(const uint8_t *left, int left_length, const uint8_t *right, int right_length);
 static int32_t adaptive_radix_tree_follow(kvspace_t *store, int32_t id);
-const separator_entry_t separator_table[SEPARATOR_COUNT] = {
-    {"/", 1}, {"\xC2\xB7", 2}
-};
 void structure_seq_begin(kvspace_t *store) {
     __atomic_add_fetch(&store->header->structure_epoch, 1ull, __ATOMIC_ACQ_REL);
 }
@@ -40,100 +37,39 @@ bool structure_seq_read_retry(const kvspace_t *store, uint64_t before) {
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     return __atomic_load_n(&store->header->structure_epoch, __ATOMIC_ACQUIRE) != before;
 }
-int separator_length(enum separator_kind kind) {
-    if (kind < SEPARATOR_SLASH || kind >= SEPARATOR_COUNT)
-        return 0;
-    return separator_table[kind].length;
-}
-enum separator_kind separator_at(const char *text, size_t index, size_t length) {
-    for (int kind = SEPARATOR_SLASH; kind < SEPARATOR_COUNT; kind++) {
-        int count = separator_length((enum separator_kind)kind);
-        if (count > 0 && index + (size_t)count <= length &&
-            memcmp(text + index, separator_table[kind].bytes, (size_t)count) == 0)
-            return (enum separator_kind)kind;
-    }
-    return SEPARATOR_NONE;
-}
-enum separator_kind ending_separator(const char *text, size_t length) {
-    for (int kind = SEPARATOR_SLASH; kind < SEPARATOR_COUNT; kind++) {
-        int count = separator_length((enum separator_kind)kind);
-        if (count > 0 && (size_t)count <= length &&
-            separator_at(text, length - (size_t)count, length) == (enum separator_kind)kind)
-            return (enum separator_kind)kind;
-    }
-    return SEPARATOR_NONE;
-}
-static inline enum separator_kind separator_at_string(const char *text) {
-    for (int kind = SEPARATOR_SLASH; kind < SEPARATOR_COUNT; kind++) {
-        const separator_entry_t *entry = &separator_table[kind];
-        uint8_t matched = 0;
-        while (matched < entry->length && text[matched] == entry->bytes[matched])
-            matched++;
-        if (entry->length > 0 && matched == entry->length)
-            return (enum separator_kind)kind;
-    }
-    return SEPARATOR_NONE;
-}
-static int reserved_meta_path_sized(const char *key, size_t length) {
-    static const char root[] = "/.kvspace-meta";
-    size_t index = sizeof root - 1;
-    if (length < index || memcmp(key, root, index) != 0)
-        return 0;
-    return index == length ||
-           separator_at(key, index, length) == SEPARATOR_SLASH;
+static int reserved_root_name(const char *name) {
+    static const char reserved[] = ".kvspace-meta";
+    const size_t length = sizeof reserved - 1;
+    return strncmp(name, reserved, length) == 0 &&
+           (!name[length] || name[length] == KVSPACE_PATH_SEPARATOR);
 }
 int reserved_meta_path(const char *key) {
-    return reserved_meta_path_sized(key, strlen(key));
-}
-static int reserved_meta_relative(uint32_t anchor_depth, const char *suffix, size_t suffix_length) {
-    static const char root[] = "/.kvspace-meta";
-    int slash_length = separator_length(SEPARATOR_SLASH);
-    if (anchor_depth != (uint32_t)slash_length)
-        return 0;
-    const char *meta_name = root + slash_length;
-    size_t meta_length = sizeof root - 1 - (size_t)slash_length;
-    if (strncmp(suffix, meta_name, meta_length) != 0)
-        return 0;
-    return suffix_length == meta_length ||
-           separator_at(suffix, meta_length, suffix_length) == SEPARATOR_SLASH;
+    return key[0] == KVSPACE_PATH_SEPARATOR && reserved_root_name(key + 1);
 }
 inline int validated_key_length(const char *key, const kvspace_anchor_t *anchor) {
-    if (!key || (!anchor && separator_at_string(key) != SEPARATOR_SLASH))
+    if (!key || (!anchor && key[0] != KVSPACE_PATH_SEPARATOR))
         return KVSPACE_INVALID;
-    size_t length = anchor ? 0 : separator_table[SEPARATOR_SLASH].length;
-    size_t segment_start = length;
+    int length = anchor ? 0 : 1;
     while (key[length]) {
-        enum separator_kind kind = separator_at_string(key + length);
-        if (kind == SEPARATOR_NONE) {
-            length++;
-        } else {
-            if (segment_start == length)
-                return KVSPACE_INVALID;
-            length += separator_table[kind].length;
-            segment_start = length;
-        }
-        if (length >= 1024)
+        if (key[length] == KVSPACE_PATH_SEPARATOR && (!length || key[length - 1] == KVSPACE_PATH_SEPARATOR))
+            return KVSPACE_INVALID;
+        if (++length >= 1024)
             return KVSPACE_INVALID;
     }
     if (!anchor)
-        return reserved_meta_path_sized(key, length) ? KVSPACE_INVALID : (int)length;
+        return reserved_root_name(key + 1) ? KVSPACE_INVALID : length;
     if (!(anchor->flags & KVSPACE_ANCHOR_FLAG_INDEX) || !anchor->depth || !anchor->node_offset)
         return KVSPACE_ANCHOR_INVALID;
-    if ((uint64_t)anchor->depth + length >= 1024 || reserved_meta_relative(anchor->depth, key, length))
+    if ((uint64_t)anchor->depth + length >= 1024 ||
+        (anchor->depth == 1 && reserved_root_name(key)))
         return KVSPACE_INVALID;
-    return (int)length;
+    return length;
 }
 int key_text_valid(const char *key) {
     return validated_key_length(key, NULL) >= 0;
 }
 size_t subtree_base_length(const char *path, size_t length) {
-    if (length == (size_t)separator_length(SEPARATOR_SLASH) &&
-        separator_at(path, 0, length) == SEPARATOR_SLASH)
-        return 0;
-    enum separator_kind kind = ending_separator(path, length);
-    if (kind != SEPARATOR_NONE)
-        return length - (size_t)separator_length(kind);
-    return length;
+    return length && path[length - 1] == KVSPACE_PATH_SEPARATOR ? length - 1 : length;
 }
 static int adaptive_radix_tree_node_size(int node_type) {
     return node_type == ADAPTIVE_RADIX_TREE_N4 ? (int)sizeof(adaptive_radix_tree_node4_t)
@@ -718,14 +654,12 @@ static int adaptive_radix_tree_scan_children(kvspace_t *store, int32_t node_id, 
     if (buffer_position > prefix_length) {
         const char *rest = buffer + prefix_length;
         int rest_length = buffer_position - prefix_length;
-        for (int position = 0; position < rest_length; position++) {
-            enum separator_kind kind = separator_at(rest, (size_t)position, (size_t)rest_length);
-            if (kind != SEPARATOR_NONE) {
-                int live = bound ? 1 : has_live_descendant(store, node_header, buffer_position);
-                if (live <= 0)
-                    return live;
-                return append_child_name(listing, rest, (uint32_t)(position + separator_length(kind)));
-            }
+        const char *separator = memchr(rest, KVSPACE_PATH_SEPARATOR, (size_t)rest_length);
+        if (separator) {
+            int live = bound ? 1 : has_live_descendant(store, node_header, buffer_position);
+            if (live <= 0)
+                return live;
+            return append_child_name(listing, rest, (uint32_t)(separator - rest + 1));
         }
         if (bound && append_child_name(listing, rest, (uint32_t)rest_length) != 0)
             return -1;
@@ -1031,7 +965,7 @@ int anchor_of_key(kvspace_t *store, const char *directory_key,
 }
 int storage_is_index_key(const char *key) {
     size_t length = strlen(key);
-    return length > 0 && ending_separator(key, length) != SEPARATOR_NONE;
+    return length && key[length - 1] == KVSPACE_PATH_SEPARATOR;
 }
 int storage_has_children(kvspace_t *store, const adaptive_radix_tree_header_t *directory) {
     int live = has_live_descendant(store, directory, 0);
@@ -1040,13 +974,8 @@ int storage_has_children(kvspace_t *store, const adaptive_radix_tree_header_t *d
     return live ? KVSPACE_HAS_CHILDREN : KVSPACE_OK;
 }
 int subtree_key(const char *base, size_t base_length, const char *key) {
-    if (base_length == 0)
-        return separator_at(key, 0, strlen(key)) == SEPARATOR_SLASH;
-    if (strncmp(key, base, base_length) != 0)
-        return 0;
-    const char *rest = key + base_length;
-    return rest[0] == 0 ||
-           separator_at(rest, 0, strlen(rest)) != SEPARATOR_NONE;
+    return strncmp(key, base, base_length) == 0 &&
+           (!key[base_length] || key[base_length] == KVSPACE_PATH_SEPARATOR);
 }
 static int list_children(kvspace_t *store, const char *key, directory_listing_t *children) {
     int32_t root = __atomic_load_n(&store->header->adaptive_radix_tree_root, __ATOMIC_ACQUIRE);

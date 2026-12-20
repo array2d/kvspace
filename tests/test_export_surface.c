@@ -34,13 +34,12 @@ int main(void) {
         }
     }
     const char *directory_suffix = kvspaceConstStorage("KVSPACE_DIR_INDEX_SUF");
-    const char *separator = kvspaceConstStorage("KVSPACE_MEMBER_SEP");
-    if (directory_suffix == NULL || strcmp(directory_suffix, "/") != 0 ||
-        separator == NULL || strcmp(separator, "·") != 0) {
+    if (directory_suffix == NULL || strcmp(directory_suffix, "/") != 0) {
         fprintf(stderr, "FAIL export_surface: const values changed\n");
         return 1;
     }
-    if (kvspaceConstStorage("KVSPACE_PATH_SEP") != NULL ||
+    if (kvspaceConstStorage("KVSPACE_MEMBER_SEP") != NULL ||
+        kvspaceConstStorage("KVSPACE_PATH_SEP") != NULL ||
         kvspaceConstStorage("KVSPACE_RUNTIME_MEMBER_SEP") != NULL ||
         kvspaceConstStorage("KVSPACE_ERR_INDEX_MUST_END_WITH_SEPARATOR") != NULL ||
         kvspaceConstStorage("KVSPACE_ERR_INVALID_PATH") != NULL) {

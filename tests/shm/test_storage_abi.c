@@ -313,11 +313,6 @@ int main(void) {
         CHECK(kvspaceListlen(h, "/only", &oc, &om) ==
                   KVSPACE_MISSING,
               "目录不会创建普通键 /only");
-        CHECK(kvspaceMkindex(h, "/onlydot·") == KVSPACE_OK,
-              "seed /onlydot·");
-        CHECK(kvspaceListlen(h, "/onlydot", &oc, &om) ==
-                  KVSPACE_MISSING,
-              "目录不会创建普通键 /onlydot");
         CHECK(kvspaceMkindex(h, "/") == KVSPACE_OK, "seed /");
         kvspace_anchor_t root_anchor = {0};
         CHECK(kvspaceAnchorOf(h, "/", &root_anchor) == KVSPACE_OK,
@@ -351,15 +346,8 @@ int main(void) {
           "无前导 / 的 key 应 INVALID");
     CHECK(kvspaceRealloc(h, "/a//b", NULL, 1, 0, &invalid_offset) == KVSPACE_INVALID,
           "// 应 INVALID");
-    CHECK(kvspaceMkindex(h, "/a··b/") == KVSPACE_INVALID,
-          "·· 应 INVALID");
-    CHECK(kvspaceMkindex(h, "/a·/b/") == KVSPACE_INVALID,
-          "·/ 应 INVALID");
-    CHECK(kvspaceMkindex(h, "/a/·b/") == KVSPACE_INVALID,
-          "/· 应 INVALID");
-    CHECK(kvspaceMkindex(h, "/.kvspace-meta·x/") ==
-              KVSPACE_OK,
-          "· 不是保留前缀的后代边界");
+    CHECK(kvspaceMkindex(h, "/a//b/") == KVSPACE_INVALID, "empty path segment");
+    CHECK(kvspaceMkindex(h, "/.kvspace-meta-extra/") == KVSPACE_OK, "distinct root name");
     CHECK(kvspaceMkindex(h, "/.kvspace-meta/x/") ==
               KVSPACE_INVALID,
           "保留前缀的 / 子树应 INVALID");
