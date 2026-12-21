@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define VALUE_REGION_SIZE (8UL * 64 * 64 * 64 * 64)
 static int failures;
@@ -80,6 +81,109 @@ static void check_attr_record(const uint8_t *wire, uint64_t total,
                   memcmp(data, langtype, langtype_len) == 0,
               "getAttr data differs from langtype text");
 }
+static void check_invalid_header(uint8_t *wire, uint64_t capacity) {
+    kvspaceXvalueHead *head = (kvspaceXvalueHead *)wire;
+    uint64_t length;
+    CHECK(kvspaceXvalueHeadStorage(head) == -1 && !kvspaceXvalueHeadTotalLen(head) &&
+          !kvspaceXvalueHeadAttrs(wire), "accepted invalid header");
+    CHECK(kvspaceXvalueGetAttr(wire, capacity, 1, NULL, NULL) == -1 &&
+          kvspaceXvalueSetAttr(wire, capacity, 1, NULL, 0, &length) == -1 &&
+          kvspaceXvalueHeadEffectiveLen(wire, capacity, &length) == -1,
+          "accepted attributes on invalid header");
+}
+static void check_storage_format(void) {
+    _Alignas(kvspaceXvalueHead) uint8_t wire[64] = {0};
+    kvspaceXvalueHead *head = (kvspaceXvalueHead *)wire;
+    head->bodylen = 3;
+    uint64_t length;
+    CHECK(sizeof(*head) == 16 && offsetof(kvspaceXvalueHead, bodylen) == 0 &&
+          offsetof(kvspaceXvalueHead, attrslen) == 8 && offsetof(kvspaceXvalueHead, storage) == 10 &&
+          offsetof(kvspaceXvalueHead, padding) == 11 && sizeof(head->padding) == 5,
+          "unexpected storage layout");
+    for (unsigned storage = 0; storage <= 6; ++storage) {
+        CHECK(!kvspaceXvalueHeadSetStorage(head, storage) && wire[10] == storage &&
+              kvspaceXvalueHeadStorage(head) == (int)storage, "storage %u round trip", storage);
+        CHECK(!kvspaceXvalueSetAttr(wire, sizeof wire, 1, (const uint8_t *)"a", 1, &length) &&
+              length == 23 && kvspaceXvalueHeadAttrs(wire) == wire + 19, "attr start");
+        CHECK(!kvspaceXvalueSetAttr(wire, sizeof wire, 1, (const uint8_t *)"abc", 3, &length) &&
+              length == 25 && head->storage == storage, "attr replacement");
+        CHECK(!kvspaceXvalueHeadEffectiveLen(wire, length, &length) && length == 3, "handle length");
+        CHECK(!kvspaceXvalueSetAttr(wire, sizeof wire, 1, NULL, 0, &length) &&
+              length == 19 && head->storage == storage, "attr removal");
+    }
+    CHECK(!kvspaceXvalueSetAttr(wire, sizeof wire, 1, (const uint8_t *)"a", 1, &length), "seed attr");
+    for (unsigned storage = 7; storage <= UINT8_MAX; ++storage) {
+        CHECK(kvspaceXvalueHeadSetStorage(head, storage) == -1 && head->storage == 6,
+              "invalid storage %u changed header", storage);
+        head->storage = (uint8_t)storage;
+        check_invalid_header(wire, sizeof wire);
+        head->storage = 6;
+    }
+    for (size_t index = 11; index < 16; ++index) {
+        wire[index] = 1;
+        check_invalid_header(wire, sizeof wire);
+        CHECK(kvspaceXvalueHeadSetStorage(head, 0) == -1, "accepted padding at %zu", index);
+        wire[index] = 0;
+    }
+}
+static void check_handle_copy(void *store) {
+    uint8_t handle[96];
+    for (size_t index = 0; index < sizeof handle; ++index)
+        handle[index] = (uint8_t)index;
+    uint8_t *wire;
+    uint64_t length;
+    if (kvspace_test_wire_build(handle, sizeof handle, 0, "[96]uint8", &wire, &length)) {
+        CHECK(0, "build handle");
+        return;
+    }
+    CHECK(!kvspaceXvalueHeadSetStorage((kvspaceXvalueHead *)wire, KVSPACE_STORAGE_DEVICE_MEMORY),
+          "set device storage");
+    CHECK(!t_set_wire(store, "/source/handle", wire, (int32_t)length) &&
+          !t_cp(store, "/source/handle", "/copy") && !t_cptree(store, "/source/", "/tree/"),
+          "copy handle");
+    uint8_t *source = t_get_wire(store, "/source/handle", 0, NULL);
+    uint8_t *copy = t_get_wire(store, "/copy", 0, NULL);
+    uint8_t *tree = t_get_wire(store, "/tree/handle", 0, NULL);
+    CHECK(source && copy && tree && source != copy && source != tree &&
+          !memcmp(wire, copy, length) && !memcmp(wire, tree, length), "copy changed handle");
+    if (source && copy && tree) {
+        check_attr_record(copy, length, "[96]uint8");
+        source[10] = 7;
+        CHECK(t_cp(store, "/source/handle", "/copy") && t_cptree(store, "/source/", "/tree/"),
+              "copied invalid storage");
+        CHECK(t_get_wire(store, "/copy", 0, NULL) == copy && t_get_wire(store, "/tree/handle", 0, NULL) == tree &&
+              !memcmp(wire, copy, length) && !memcmp(wire, tree, length), "failed copy changed destination");
+        source[10] = KVSPACE_STORAGE_DEVICE_MEMORY;
+        uint64_t offset;
+        CHECK(!t_realloc(store, "/source/handle", 8, 0, &offset) && t_data_base(store) + offset == source &&
+              source[10] == KVSPACE_STORAGE_INLINE, "in-place resize inherited storage");
+        CHECK(!kvspaceXvalueHeadSetStorage((kvspaceXvalueHead *)source, KVSPACE_STORAGE_HOST_MEMORY) &&
+              !t_realloc(store, "/source/handle", 4096, 0, &offset) && t_data_base(store) + offset != source &&
+              t_data_base(store)[offset + 10] == KVSPACE_STORAGE_INLINE, "moved value inherited storage");
+    }
+    free(wire);
+}
+static void check_handle_reopen(const char *path) {
+    pid_t child = fork();
+    if (child == 0) {
+        void *store = t_open(path, VALUE_REGION_SIZE);
+        if (!store)
+            _exit(2);
+        int32_t length;
+        uint8_t *wire = t_get_wire(store, "/tree/handle", 0, &length);
+        if (!wire || length != 124 || wire[10] != 3)
+            _exit(3);
+        for (unsigned index = 0; index < 96; ++index)
+            if (wire[16 + index] != index)
+                _exit(4);
+        check_attr_record(wire, length, "[96]uint8");
+        t_close(store);
+        _exit(failures != 0);
+    }
+    int status;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+          WEXITSTATUS(status) == 0, "child could not reopen handle");
+}
 int main(void) {
     char dir[] = "/tmp/kvspace-xvalue-layout-XXXXXX";
     if (!mkdtemp(dir))
@@ -96,6 +200,8 @@ int main(void) {
         t_close(kv);
         return 2;
     }
+    check_storage_format();
+    check_handle_copy(kv);
     for (size_t i = 0; i < sizeof layout_cases / sizeof layout_cases[0]; i++) {
         const layout_case_t *c = &layout_cases[i];
         uint8_t raw[8];
@@ -259,6 +365,7 @@ int main(void) {
               "EffectiveLen must reject trailing truncated TLV bytes");
     }
     t_close(kv);
+    check_handle_reopen(path);
     char command[256];
     snprintf(command, sizeof command, "rm -rf '%s'", dir);
     if (system(command) != 0)

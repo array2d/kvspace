@@ -64,9 +64,10 @@ jobs:
           done
           "$tool" list "$thread" > "$d/list"
           test "$(wc -l < "$d/list")" -eq 6
+          test "$(grep -c 'storage=0$' "$d/list")" -eq 6
           for name in "${names[@]}"; do
             grep -Fqx "$name/" < <(cut -f1 "$d/list")
-            "$tool" head "$thread/$name/" | grep -F 'bodylen=0'
+            "$tool" head "$thread/$name/" | grep -E 'bodylen=0.*storage=0$'
           done
           "$tool" cp "$thread/3/" "$thread/@uint32:3"
           "$tool" attr "$thread/@uint32:3" | grep -F '(no attr records)'
