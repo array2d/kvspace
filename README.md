@@ -66,6 +66,7 @@ reallen）：**任何读写路径见到它都必须拒**——那是「写读双
   标志不符、或目标不是节点返回 `ANCHOR_INVALID`；目录或成员不存在返回 `MISSING`
   （删除目录不会让锚点失效）。并发结构变化下解析自动等待并重试，仍不稳定返回
   `ANCHOR_INVALID`——此时锚点本身仍然有效，重试或重新 `kvspaceAnchorOf` 即可。
+- 编译调用方时加 \`-DKVSPACE_WARN_UNANCHORED_KEY=1\`，Clang 和 GCC 会对能静态确定第三个参数为空的 \`kvspaceResolveOffset\` 直接调用发出 \`-Wunanchored-key\` 提示。默认关闭。重复查询同一目录时，先对目录调用一次 \`kvspaceAnchorOf\`，再传锚点和相对后缀。单次绝对路径查询仍然有效。GCC 需要实际编译，单独使用 \`-fsyntax-only\` 不会触发此提示。
 - **输出有效条件**：`ResolveOffset`/`Realloc`/`Listlen` 入口先将必填输出清零，
   返回 `OK` 时写出有效结果；`AnchorOf` 只在 `OK` 时写 `out_anchor`；`List` 的
   `out_length` 是 NUL 分隔名字的总字节数，`out_names == NULL` 时只查询不写，

@@ -28,6 +28,26 @@ uint8_t *kvspaceXvalueInProcessAddress(void *handle);
 int kvspaceResolveOffset(void *handle, const char *key,
                          const kvspace_anchor_t *anchor,
                          uint64_t *out_value_offset);
+#if defined(KVSPACE_WARN_UNANCHORED_KEY) && KVSPACE_WARN_UNANCHORED_KEY
+#define KVSPACE_ANCHOR_WARNING "kvspaceResolveOffset starts at the root. For repeated lookups use kvspaceAnchorOf and a relative key [-Wunanchored-key]"
+#if defined(__clang__)
+int kvspaceResolveOffset(void *handle, const char *key, const kvspace_anchor_t *anchor, uint64_t *out_value_offset)
+    __attribute__((diagnose_if(anchor == 0, KVSPACE_ANCHOR_WARNING, "warning")));
+#elif defined(__GNUC__)
+#define KVSPACE_STRINGIFY_LABEL(label) #label
+#define KVSPACE_LABEL(label) KVSPACE_STRINGIFY_LABEL(label)
+extern __typeof__(kvspaceResolveOffset) kvspaceResolveFromRoot
+    __asm__(KVSPACE_LABEL(__USER_LABEL_PREFIX__) "kvspaceResolveOffset")
+    __attribute__((warning(KVSPACE_ANCHOR_WARNING)));
+#undef KVSPACE_LABEL
+#undef KVSPACE_STRINGIFY_LABEL
+#define kvspaceResolveOffset(handle, key, anchor, offset) \
+    (__builtin_constant_p((anchor) == 0) && (anchor) == 0 \
+        ? kvspaceResolveFromRoot((handle), (key), (anchor), (offset)) \
+        : kvspaceResolveOffset((handle), (key), (anchor), (offset)))
+#endif
+#undef KVSPACE_ANCHOR_WARNING
+#endif
 int kvspaceAnchorOf(void *handle, const char *directory_key,
                     kvspace_anchor_t *out_anchor);
 int kvspaceRealloc(void *handle, const char *key, const kvspace_anchor_t *anchor,

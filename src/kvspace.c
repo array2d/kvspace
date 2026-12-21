@@ -455,7 +455,7 @@ KVSPACE_PUBLIC void kvspaceClose(void *handle) {
 KVSPACE_PUBLIC uint8_t *kvspaceXvalueInProcessAddress(void *handle) {
     return storage_data_base((kvspace_t *)handle);
 }
-KVSPACE_PUBLIC int kvspaceResolveOffset(void *handle, const char *key,
+KVSPACE_PUBLIC int (kvspaceResolveOffset)(void *handle, const char *key,
                                  const kvspace_anchor_t *anchor,
                                  uint64_t *out_value_offset) {
     kvspace_t *store = (kvspace_t *)handle;

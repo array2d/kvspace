@@ -19,6 +19,24 @@ jobs:
                                                 
       - name: 构建
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Check optional anchor warnings
+        run: |
+          for compiler in gcc clang g++ clang++; do
+            language=c
+            case "$compiler" in *++) language=c++ ;; esac
+            for enabled in 0 1; do
+              "$compiler" -Iinclude -x "$language" -DKVSPACE_WARN_UNANCHORED_KEY="$enabled" \
+                -c - -o /dev/null 2> "$RUNNER_TEMP/warnings" <<'SOURCE'
+          #include <kvspace/kvspace.h>
+          int probe(void *space, const kvspace_anchor_t *anchor, uint64_t *offset) {
+              int status = kvspaceResolveOffset(space, "member", anchor, offset);
+              return status + kvspaceResolveOffset(space, "/root/member", 0, offset);
+          }
+          SOURCE
+              cat "$RUNNER_TEMP/warnings"
+              test "$(grep -c 'warning: .*unanchored-key' "$RUNNER_TEMP/warnings" || true)" = "$enabled"
+            done
+          done
       - name: 构建产物
         run: cmake --build build -j"$(nproc)"
       - name: 单元测试
