@@ -2,6 +2,7 @@
 #define KVSPACE_KVSPACE_H 
 #include <errno.h>
 #include <stdint.h>
+#include <string.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,11 +36,33 @@ typedef struct {
     kvspace_key_type_t type;
     uint32_t directory;
 } kvspace_segment_t;
+typedef enum {
+    KVSPACE_KEY_BINARY = 1, KVSPACE_KEY_SEGMENTS, KVSPACE_TEXT_LITERAL, KVSPACE_TEXT_STRICT
+} kvspace_key_format_t;
 typedef struct {
-    const kvspace_segment_t *segments;
-    uint64_t count;
+    union {
+        const uint8_t *data;
+        const char *text;
+        const kvspace_segment_t *segments;
+    };
+    union {
+        uint64_t length;
+        uint64_t count;
+    };
     const kvspace_anchor_t *anchor;
-} kvspace_path_t;
+    kvspace_key_format_t format;
+} kvspace_key_t;
+static inline kvspace_key_t kvspaceLiteralKey(const char *text, const kvspace_anchor_t *anchor) {
+    kvspace_key_t key;
+    key.text = text;
+    key.length = strlen(text);
+    key.anchor = anchor;
+    key.format = KVSPACE_TEXT_LITERAL;
+    return key;
+}
+#ifndef __cplusplus
+#define KVSPACE_LITERAL(text, anchor) ((const kvspace_key_t[]){kvspaceLiteralKey((text), (anchor))})
+#endif
 typedef struct {
     kvspace_segment_t *members;
     uint64_t member_capacity;
@@ -47,46 +70,19 @@ typedef struct {
     uint64_t data_capacity;
     uint64_t count, bytes, maximum, generation;
 } kvspace_listing_t;
-typedef struct {
-    const uint8_t *data;
-    uint64_t length;
-    const kvspace_anchor_t *anchor;
-} kvspace_key_t;
-typedef enum {
-    KVSPACE_TEXT_LITERAL, KVSPACE_TEXT_STRICT
-} kvspace_text_format_t;
-int kvspaceKeyEncode(const kvspace_path_t *path, uint8_t *data, uint64_t capacity, kvspace_key_t *key);
-int kvspaceKeyDecode(const kvspace_key_t *key, kvspace_segment_t *segments, uint64_t capacity, kvspace_path_t *path);
-int kvspaceKeyFromText(const char *text, uint64_t length, kvspace_text_format_t format,
-                       const kvspace_anchor_t *anchor, uint8_t *data, uint64_t capacity, kvspace_key_t *key);
-int kvspaceKeyToText(const kvspace_key_t *key, kvspace_text_format_t format,
+int kvspaceKeyEncode(const kvspace_key_t *source, uint8_t *data, uint64_t capacity, kvspace_key_t *key);
+int kvspaceKeyDecode(const kvspace_key_t *key, kvspace_segment_t *segments, uint64_t capacity, kvspace_key_t *path);
+int kvspaceKeyToText(const kvspace_key_t *key, kvspace_key_format_t format,
                      char *text, uint64_t capacity, uint64_t *length);
-int kvspaceKeyResolveOffset(void *handle, const kvspace_key_t *key, uint64_t *out_offset);
-int kvspaceKeyAnchorOf(void *handle, const kvspace_key_t *key, kvspace_anchor_t *out_anchor);
-int kvspaceKeyRealloc(void *handle, const kvspace_key_t *key, uint64_t body_length,
-                      uint64_t attribute_length, uint64_t *out_offset);
-int kvspaceKeyFree(void *handle, const kvspace_key_t *key);
-int kvspacePathResolveOffset(void *handle, const kvspace_path_t *path, uint64_t *out_offset);
-int kvspacePathAnchorOf(void *handle, const kvspace_path_t *path, kvspace_anchor_t *out_anchor);
-int kvspacePathRealloc(void *handle, const kvspace_path_t *path, uint64_t body_length,
-                       uint64_t attribute_length, uint64_t *out_offset);
-int kvspacePathFree(void *handle, const kvspace_path_t *path);
-int kvspacePathMakeIndex(void *handle, const kvspace_path_t *path);
-int kvspacePathDeleteTree(void *handle, const kvspace_path_t *path);
-int kvspacePathCopy(void *handle, const kvspace_path_t *source, const kvspace_path_t *destination);
-int kvspacePathCopyTree(void *handle, const kvspace_path_t *source, const kvspace_path_t *destination);
-int kvspacePathList(void *handle, const kvspace_path_t *path, kvspace_listing_t *listing);
 void *kvspaceConnect(const char *dsn);
 void kvspaceClose(void *h);
 uint8_t *kvspaceXvalueInProcessAddress(void *handle);
-int kvspaceResolveOffset(void *handle, const char *key,
-                         const kvspace_anchor_t *anchor,
-                         uint64_t *out_value_offset);
+int kvspaceResolveOffset(void *handle, const kvspace_key_t *key, uint64_t *out_offset);
 #if defined(KVSPACE_WARN_UNANCHORED_KEY) && KVSPACE_WARN_UNANCHORED_KEY
 #define KVSPACE_ANCHOR_WARNING "kvspaceResolveOffset starts at the root. For repeated lookups use kvspaceAnchorOf and a relative key [-Wunanchored-key]"
 #if defined(__clang__)
-int kvspaceResolveOffset(void *handle, const char *key, const kvspace_anchor_t *anchor, uint64_t *out_value_offset)
-    __attribute__((diagnose_if(anchor == 0, KVSPACE_ANCHOR_WARNING, "warning")));
+int kvspaceResolveOffset(void *handle, const kvspace_key_t *key, uint64_t *out_offset)
+    __attribute__((diagnose_if(key && key->anchor == 0, KVSPACE_ANCHOR_WARNING, "warning")));
 #elif defined(__GNUC__)
 #define KVSPACE_STRINGIFY_LABEL(label) #label
 #define KVSPACE_LABEL(label) KVSPACE_STRINGIFY_LABEL(label)
@@ -95,28 +91,25 @@ extern __typeof__(kvspaceResolveOffset) kvspaceResolveFromRoot
     __attribute__((warning(KVSPACE_ANCHOR_WARNING)));
 #undef KVSPACE_LABEL
 #undef KVSPACE_STRINGIFY_LABEL
-#define kvspaceResolveOffset(handle, key, anchor, offset) \
-    (__builtin_constant_p((anchor) == 0) && (anchor) == 0 \
-        ? kvspaceResolveFromRoot((handle), (key), (anchor), (offset)) \
-        : kvspaceResolveOffset((handle), (key), (anchor), (offset)))
+#define kvspaceResolveOffset(handle, key, offset) \
+    (__builtin_constant_p((key)->anchor == 0) && (key)->anchor == 0 \
+        ? kvspaceResolveFromRoot((handle), (key), (offset)) \
+        : kvspaceResolveOffset((handle), (key), (offset)))
 #endif
 #undef KVSPACE_ANCHOR_WARNING
 #endif
-int kvspaceAnchorOf(void *handle, const char *directory_key,
-                    kvspace_anchor_t *out_anchor);
-int kvspaceRealloc(void *handle, const char *key, const kvspace_anchor_t *anchor,
-                   uint64_t body_length, uint64_t attr_length, uint64_t *out_value_offset);
-int kvspaceFree(void *handle, const char *key, const kvspace_anchor_t *anchor);
-int kvspaceCp(void *handle, const char *old_key, const char *new_key);
-int kvspaceMkindex(void *handle, const char *key);
-int kvspaceDeltree(void *handle, const char *key);
-int kvspaceCpdir(void *handle, const char *source_key,
-                 const char *destination_key);
-int kvspaceListlen(void *handle, const char *key, int64_t *out_count,
-                   uint64_t *out_max_name_length);
-int kvspaceList(void *handle, const char *key, char *out_names,
-                uint64_t out_capacity, uint64_t *out_length,
-                uint64_t *out_count, uint64_t *out_generation);
+int kvspaceAnchorOf(void *handle, const kvspace_key_t *key, kvspace_anchor_t *out_anchor);
+int kvspaceRealloc(void *handle, const kvspace_key_t *key, uint64_t body_length,
+                   uint64_t attribute_length, uint64_t *out_offset);
+int kvspaceFree(void *handle, const kvspace_key_t *key);
+int kvspaceMakeIndex(void *handle, const kvspace_key_t *key);
+int kvspaceDeleteTree(void *handle, const kvspace_key_t *key);
+int kvspaceCopy(void *handle, const kvspace_key_t *source, const kvspace_key_t *destination);
+int kvspaceCopyTree(void *handle, const kvspace_key_t *source, const kvspace_key_t *destination);
+int kvspaceListMembers(void *handle, const kvspace_key_t *key, kvspace_listing_t *listing);
+int kvspaceListLength(void *handle, const kvspace_key_t *key, int64_t *out_count, uint64_t *out_max_name_length);
+int kvspaceList(void *handle, const kvspace_key_t *key, char *out_names, uint64_t out_capacity,
+                uint64_t *out_length, uint64_t *out_count, uint64_t *out_generation);
 #ifdef __cplusplus
 }
 #endif

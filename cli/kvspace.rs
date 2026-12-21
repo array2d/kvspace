@@ -10,6 +10,16 @@ struct KvspaceAnchor {
     flags: u32,
 }
 
+#[repr(C)]
+struct KvspaceKey {
+    text: *const u8,
+    length: u64,
+    anchor: *const KvspaceAnchor,
+    format: c_int,
+}
+
+const KVSPACE_TEXT_LITERAL: c_int = 3;
+
 const KVSPACE_XVALUE_HEAD_LEN: usize = 16;
 
 const KVSPACE_MISSING: c_int = -2;
@@ -23,30 +33,29 @@ extern "C" {
 
     fn kvspaceResolveOffset(
         h: *mut c_void,
-        key: *const c_char,
-        anchor: *const KvspaceAnchor,
+        key: *const KvspaceKey,
         out_value_offset: *mut u64,
     ) -> c_int;
-    fn kvspaceFree(h: *mut c_void, key: *const c_char, anchor: *const KvspaceAnchor) -> c_int;
+    fn kvspaceFree(h: *mut c_void, key: *const KvspaceKey) -> c_int;
 
-    fn kvspaceCp(
+    fn kvspaceCopy(
         h: *mut c_void,
-        old_key: *const c_char,
-        new_key: *const c_char,
+        old_key: *const KvspaceKey,
+        new_key: *const KvspaceKey,
     ) -> c_int;
 
-    fn kvspaceMkindex(h: *mut c_void, key: *const c_char) -> c_int;
-    fn kvspaceDeltree(h: *mut c_void, key: *const c_char) -> c_int;
+    fn kvspaceMakeIndex(h: *mut c_void, key: *const KvspaceKey) -> c_int;
+    fn kvspaceDeleteTree(h: *mut c_void, key: *const KvspaceKey) -> c_int;
 
-    fn kvspaceCpdir(
+    fn kvspaceCopyTree(
         h: *mut c_void,
-        source_key: *const c_char,
-        destination_key: *const c_char,
+        source_key: *const KvspaceKey,
+        destination_key: *const KvspaceKey,
     ) -> c_int;
 
     fn kvspaceList(
         h: *mut c_void,
-        key: *const c_char,
+        key: *const KvspaceKey,
         out_names: *mut c_char,
         out_capacity: u64,
         out_length: *mut u64,
@@ -56,8 +65,13 @@ extern "C" {
 
 }
 
-fn key_string(text: &str) -> std::ffi::CString {
-    std::ffi::CString::new(text).unwrap()
+fn literal_key(text: &str) -> KvspaceKey {
+    KvspaceKey {
+        text: text.as_ptr(),
+        length: text.len() as u64,
+        anchor: std::ptr::null(),
+        format: KVSPACE_TEXT_LITERAL,
+    }
 }
 
 fn default_dsn() -> String {
@@ -90,7 +104,7 @@ fn resolve_view<'a>(kv: *mut c_void, key: &str) -> Option<&'a [u8]> {
     }
     let mut offset: u64 = 0;
     let rc = unsafe {
-        kvspaceResolveOffset(kv, key_string(key).as_ptr(), std::ptr::null(), &mut offset)
+        kvspaceResolveOffset(kv, &literal_key(key), &mut offset)
     };
     if rc != 0 {
         return None;
@@ -169,10 +183,11 @@ fn dir_form(prefix: &str) -> String {
 }
 
 fn list_names(kv: *mut c_void, prefix: &str) -> Vec<String> {
-    let directory = key_string(&dir_form(prefix));
+    let name = dir_form(prefix);
+    let directory = literal_key(&name);
     let mut length = 0;
     let status = unsafe {
-        kvspaceList(kv, directory.as_ptr(), std::ptr::null_mut(), 0, &mut length,
+        kvspaceList(kv, &directory, std::ptr::null_mut(), 0, &mut length,
                     std::ptr::null_mut(), std::ptr::null_mut())
     };
     if status == KVSPACE_MISSING {
@@ -183,7 +198,7 @@ fn list_names(kv: *mut c_void, prefix: &str) -> Vec<String> {
     }
     let mut names = vec![0u8; length as usize];
     let status = unsafe {
-        kvspaceList(kv, directory.as_ptr(), names.as_mut_ptr().cast(), length, &mut length,
+        kvspaceList(kv, &directory, names.as_mut_ptr().cast(), length, &mut length,
                     std::ptr::null_mut(), std::ptr::null_mut())
     };
     if status != 0 {
@@ -252,7 +267,7 @@ fn main() {
         return;
     }
 
-    let kv = unsafe { kvspaceConnect(key_string(&dsn).as_ptr()) };
+    let kv = unsafe { kvspaceConnect(std::ffi::CString::new(dsn.as_str()).unwrap().as_ptr()) };
     if kv.is_null() {
 
         fatalf(&format!(
@@ -316,7 +331,7 @@ fn main() {
             }
 
             for k in tail {
-                let rc = unsafe { kvspaceFree(kv, key_string(k).as_ptr(), std::ptr::null()) };
+                let rc = unsafe { kvspaceFree(kv, &literal_key(k)) };
                 if rc != 0 && rc != KVSPACE_MISSING {
                     fail_op(rc, &format!("del {}", k));
                 }
@@ -326,7 +341,7 @@ fn main() {
             let p = tail
                 .first()
                 .unwrap_or_else(|| fatalf("usage: kvspace deltree <prefix>"));
-            let rc = unsafe { kvspaceDeltree(kv, key_string(p).as_ptr()) };
+            let rc = unsafe { kvspaceDeleteTree(kv, &literal_key(p)) };
             if rc != 0 {
                 fail_op(rc, "deltree");
             }
@@ -336,7 +351,7 @@ fn main() {
                 fatalf("usage: kvspace cp <src> <dst>");
             }
             let rc = unsafe {
-                kvspaceCp(kv, key_string(&tail[0]).as_ptr(), key_string(&tail[1]).as_ptr())
+                kvspaceCopy(kv, &literal_key(&tail[0]), &literal_key(&tail[1]))
             };
             if rc != 0 {
                 fail_op(rc, "cp");
@@ -347,7 +362,7 @@ fn main() {
                 fatalf("usage: kvspace cpdir <src> <dst>");
             }
             let rc = unsafe {
-                kvspaceCpdir(kv, key_string(&tail[0]).as_ptr(), key_string(&tail[1]).as_ptr())
+                kvspaceCopyTree(kv, &literal_key(&tail[0]), &literal_key(&tail[1]))
             };
             if rc != 0 {
                 fail_op(rc, "cpdir");
@@ -362,7 +377,7 @@ fn main() {
             }
 
             let p = dir_form(p);
-            let rc = unsafe { kvspaceMkindex(kv, key_string(&p).as_ptr()) };
+            let rc = unsafe { kvspaceMakeIndex(kv, &literal_key(&p)) };
             if rc != 0 {
                 fail_op(rc, "mkindex");
             }
@@ -370,7 +385,7 @@ fn main() {
         "clear" => {
 
             eprintln!("warning: clear 删除整个 kvspace（等价 deltree /），不可恢复");
-            let rc = unsafe { kvspaceDeltree(kv, key_string("/").as_ptr()) };
+            let rc = unsafe { kvspaceDeleteTree(kv, &literal_key("/")) };
             if rc != 0 {
                 fail_op(rc, "clear");
             }

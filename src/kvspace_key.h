@@ -3,29 +3,22 @@
 #include "kvspace_internal.h"
 
 #include <kvspace/const.h>
+#include <stdlib.h>
 #define SEPARATOR KVSPACE_DIR_INDEX_SUF[0]
-static const uint8_t scalar_width[] = {0, 1, 1, 2, 4, 8, 1, 2, 4, 8, 1, 1, 2, 2, 4, 8, 16};
-_Static_assert(sizeof(scalar_width) == KVSPACE_FLOAT128_E15M112 + 1, "key type widths");
-
-static inline bool reserved_name(const kvspace_segment_t *part) {
-    static const char reserved[] = ".kvspace-meta";
-    return part->type == KVSPACE_STRING && part->length == sizeof reserved - 1 &&
-           !memcmp(part->data, reserved, sizeof reserved - 1);
+typedef struct {
+    kvspace_key_t path;
+    kvspace_segment_t local[8];
+    uint8_t text[128];
+    kvspace_segment_t *allocated_segments;
+    uint8_t *allocated_text;
+} path_input_t;
+int open_path(path_input_t *input, const kvspace_key_t *key);
+static inline void close_path(path_input_t *input) {
+    if (input->allocated_segments)
+        free(input->allocated_segments);
+    if (input->allocated_text)
+        free(input->allocated_text);
 }
-static inline int validate_segment(const kvspace_segment_t *part) {
-    if (!part->data || !part->length || part->directory > 1 || (unsigned)part->type >= sizeof scalar_width)
-        return KVSPACE_INVALID;
-    if (part->type == KVSPACE_STRING) {
-        if (part->length > KEY_REGION_RESERVE)
-            return KVSPACE_BACKEND;
-        if (memchr(part->data, 0, part->length) || memchr(part->data, SEPARATOR, part->length))
-            return KVSPACE_INVALID;
-    } else if (part->length != scalar_width[part->type] ||
-               (part->type == KVSPACE_BOOL && *(const uint8_t *)part->data > 1))
-        return KVSPACE_INVALID;
-    return KVSPACE_OK;
-}
-int decode_segments(const kvspace_key_t *key, kvspace_segment_t *segments, uint64_t capacity, uint64_t *count);
 
 enum { KEY_BLOCK_SIZE = 32 };
 static inline void *key_block_at(kvspace_t *store, uint32_t number) {

@@ -1,5 +1,26 @@
 #include "kvspace_key.h"
-#include <stdlib.h>
+
+static const uint8_t scalar_width[] = {0, 1, 1, 2, 4, 8, 1, 2, 4, 8, 1, 1, 2, 2, 4, 8, 16};
+_Static_assert(sizeof(scalar_width) == KVSPACE_FLOAT128_E15M112 + 1, "key type widths");
+
+static bool reserved_name(const kvspace_segment_t *part) {
+    static const char reserved[] = ".kvspace-meta";
+    return part->type == KVSPACE_STRING && part->length == sizeof reserved - 1 &&
+           !memcmp(part->data, reserved, sizeof reserved - 1);
+}
+static int validate_segment(const kvspace_segment_t *part) {
+    if (!part->data || !part->length || part->directory > 1 || (unsigned)part->type >= sizeof scalar_width)
+        return KVSPACE_INVALID;
+    if (part->type == KVSPACE_STRING) {
+        if (part->length > KEY_REGION_RESERVE)
+            return KVSPACE_BACKEND;
+        if (memchr(part->data, 0, part->length) || memchr(part->data, SEPARATOR, part->length))
+            return KVSPACE_INVALID;
+    } else if (part->length != scalar_width[part->type] ||
+               (part->type == KVSPACE_BOOL && *(const uint8_t *)part->data > 1))
+        return KVSPACE_INVALID;
+    return KVSPACE_OK;
+}
 
 enum { LAST_SCALAR = KVSPACE_FLOAT128_E15M112, SHORT_LIMIT = 127 - LAST_SCALAR };
 static const char *const type_names[] = {
@@ -23,52 +44,6 @@ static void append(writer_t *writer, const void *bytes, uint64_t length) {
 
 static bool at_root(const kvspace_anchor_t *anchor) {
     return !anchor || anchor->depth == 1;
-}
-
-static int write_segment(writer_t *writer, const kvspace_segment_t *part, bool root) {
-    int status = validate_segment(part);
-    if (status)
-        return status;
-    if (root && reserved_name(part))
-        return KVSPACE_INVALID;
-    uint8_t code = part->type;
-    if (!code && part->length <= SHORT_LIMIT)
-        code = LAST_SCALAR + part->length;
-    uint8_t header[11] = {code | (part->directory << 7)};
-    unsigned size = 1;
-    if (!code) {
-        uint64_t length = part->length;
-        while (length >= 128) {
-            header[size++] = 128 | (length & 127);
-            length >>= 7;
-        }
-        header[size++] = length;
-    }
-    if (writer->length > SIZE_MAX - part->length - size)
-        return KVSPACE_CAPACITY;
-    append(writer, header, size);
-    append(writer, part->data, part->length);
-    return KVSPACE_OK;
-}
-
-KVSPACE_PUBLIC int kvspaceKeyEncode(const kvspace_path_t *path, uint8_t *data, uint64_t capacity, kvspace_key_t *key) {
-    if (!path || (path->count && !path->segments) || path->count > SIZE_MAX / sizeof(kvspace_segment_t))
-        return KVSPACE_INVALID;
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        writer_t writer = {pass ? data : NULL, 0};
-        for (uint64_t index = 0; index < path->count; ++index) {
-            const kvspace_segment_t *part = path->segments + index;
-            if (!part->directory && index + 1 < path->count)
-                return KVSPACE_INVALID;
-            int status = write_segment(&writer, part, !index && at_root(path->anchor));
-            if (status)
-                return status;
-        }
-        *key = (kvspace_key_t){writer.data, writer.length, path->anchor};
-        if (!data || writer.length > capacity)
-            return data ? KVSPACE_CAPACITY : KVSPACE_OK;
-    }
-    return KVSPACE_OK;
 }
 
 static int read_segment(const kvspace_key_t *key, uint64_t *position, kvspace_segment_t *part) {
@@ -104,8 +79,8 @@ static int read_segment(const kvspace_key_t *key, uint64_t *position, kvspace_se
     return validate_segment(part);
 }
 
-int decode_segments(const kvspace_key_t *key, kvspace_segment_t *segments, uint64_t capacity, uint64_t *count) {
-    if (!key || (key->length && !key->data))
+static int decode_segments(const kvspace_key_t *key, kvspace_segment_t *segments, uint64_t capacity, uint64_t *count) {
+    if (!key || key->format != KVSPACE_KEY_BINARY || (key->length && !key->data))
         return KVSPACE_INVALID;
     *count = 0;
     for (uint64_t position = 0; position < key->length;) {
@@ -121,18 +96,18 @@ int decode_segments(const kvspace_key_t *key, kvspace_segment_t *segments, uint6
 }
 
 KVSPACE_PUBLIC int kvspaceKeyDecode(const kvspace_key_t *key, kvspace_segment_t *segments,
-                                    uint64_t capacity, kvspace_path_t *path) {
+                                    uint64_t capacity, kvspace_key_t *path) {
     uint64_t count;
     int status = decode_segments(key, NULL, 0, &count);
     if (status)
         return status;
-    *path = (kvspace_path_t){NULL, count, key->anchor};
-    if (!segments)
-        return KVSPACE_OK;
-    if (count > capacity)
-        return KVSPACE_CAPACITY;
-    path->segments = segments;
-    return decode_segments(key, segments, capacity, &count);
+    if (segments && count <= capacity)
+        status = decode_segments(key, segments, capacity, &count);
+    else if (segments)
+        status = KVSPACE_CAPACITY;
+    *path = (kvspace_key_t){.segments = status ? NULL : segments, .count = count,
+                            .anchor = key->anchor, .format = KVSPACE_KEY_SEGMENTS};
+    return status;
 }
 
 static unsigned literal_size(const uint8_t *data, uint64_t remaining, bool first) {
@@ -210,38 +185,6 @@ static void print_scalar(writer_t *writer, const kvspace_segment_t *part) {
     }
 }
 
-KVSPACE_PUBLIC int kvspaceKeyToText(const kvspace_key_t *key, kvspace_text_format_t format,
-                                    char *text, uint64_t capacity, uint64_t *length) {
-    if (!key || (key->length && !key->data) || (unsigned)format > KVSPACE_TEXT_STRICT)
-        return KVSPACE_INVALID;
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        writer_t writer = {pass ? (uint8_t *)text : NULL, 0};
-        if (!key->anchor)
-            append(&writer, KVSPACE_DIR_INDEX_SUF, 1);
-        for (uint64_t position = 0; position < key->length;) {
-            kvspace_segment_t part;
-            int status = read_segment(key, &position, &part);
-            if (status)
-                return status;
-            if (format == KVSPACE_TEXT_LITERAL) {
-                if (part.type != KVSPACE_STRING)
-                    return KVSPACE_INVALID;
-                append(&writer, part.data, part.length);
-            } else if (part.type == KVSPACE_STRING)
-                print_string(&writer, part.data, part.length);
-            else
-                print_scalar(&writer, &part);
-            if (part.directory)
-                append(&writer, KVSPACE_DIR_INDEX_SUF, 1);
-        }
-        *length = writer.length;
-        if (!text || capacity <= *length)
-            return text ? KVSPACE_CAPACITY : KVSPACE_OK;
-    }
-    text[*length] = 0;
-    return KVSPACE_OK;
-}
-
 static int hex_digit(uint8_t byte) {
     if (byte >= '0' && byte <= '9')
         return byte - '0';
@@ -307,14 +250,13 @@ static bool parse_scalar(kvspace_segment_t *part, uint8_t *bytes) {
     return true;
 }
 
-static bool parse_string(kvspace_segment_t *part, uint8_t *scratch) {
+static bool parse_escaped_string(kvspace_segment_t *part, uint8_t *scratch) {
     const uint8_t *text = part->data;
-    if (!scratch || !memchr(text, '%', part->length))
-        return literal_end(text, part->length, 0) == part->length;
     uint64_t length = 0;
     for (uint64_t index = 0; index < part->length; ++index) {
         if (text[index] == '%') {
-            if (part->length - index < 3 || !parse_byte(text + index + 1, scratch + length))
+            if (part->length - index < 3 || !parse_byte(text + index + 1, scratch + length) ||
+                !scratch[length] || scratch[length] == SEPARATOR)
                 return false;
             index += 2;
         } else
@@ -338,51 +280,180 @@ static bool parse_string(kvspace_segment_t *part, uint8_t *scratch) {
     return true;
 }
 
-static int parse_text(writer_t *writer, const uint8_t *text, uint64_t length, kvspace_text_format_t format,
-                      const kvspace_anchor_t *anchor, uint8_t *scratch) {
-    for (uint64_t start = !anchor; start < length;) {
+static int parse_text(path_input_t *input, const kvspace_key_t *key) {
+    const uint8_t *text = (const uint8_t *)key->text;
+    if (!text || (key->length && *text == SEPARATOR) == (key->anchor != NULL))
+        return KVSPACE_INVALID;
+    uint64_t capacity = sizeof input->local / sizeof *input->local;
+    kvspace_segment_t *segments = input->local;
+    uint8_t *scratch = key->length <= sizeof input->text ? input->text : NULL;
+    for (uint64_t start = !key->anchor; start < key->length;) {
         const uint8_t *name = text + start;
-        const uint8_t *separator = memchr(name, SEPARATOR, length - start);
-        uint64_t size = separator ? (uint64_t)(separator - name) : length - start;
-        if (!size)
+        const uint8_t *separator = memchr(name, SEPARATOR, key->length - start);
+        uint64_t size = separator ? (uint64_t)(separator - name) : key->length - start;
+        if (!size || memchr(name, 0, size))
             return KVSPACE_INVALID;
+        if (size > KEY_REGION_RESERVE)
+            return KVSPACE_BACKEND;
         kvspace_segment_t part = {name, size, KVSPACE_STRING, separator != NULL};
-        uint8_t scalar[16];
-        if (format == KVSPACE_TEXT_STRICT) {
-            if (*name == '@' ? !parse_scalar(&part, scalar) : !parse_string(&part, scratch))
+        if (key->format == KVSPACE_TEXT_STRICT) {
+            if (*name == '@' || memchr(name, '%', size)) {
+                if (!scratch) {
+                    input->allocated_text = scratch = malloc(key->length);
+                    if (!scratch)
+                        return KVSPACE_BACKEND;
+                }
+                if (*name == '@' ? !parse_scalar(&part, scratch + start) : !parse_escaped_string(&part, scratch + start))
+                    return KVSPACE_INVALID;
+            } else if (literal_end(name, size, 0) != size)
                 return KVSPACE_INVALID;
         }
-        int status = write_segment(writer, &part, start == !anchor && at_root(anchor));
-        if (status)
-            return status;
+        if (input->path.count == capacity) {
+            if (capacity > SIZE_MAX / sizeof *segments / 2)
+                return KVSPACE_CAPACITY;
+            capacity *= 2;
+            bool local = segments == input->local;
+            segments = realloc(input->allocated_segments, capacity * sizeof *segments);
+            if (!segments)
+                return KVSPACE_BACKEND;
+            if (local)
+                memcpy(segments, input->local, sizeof input->local);
+            input->allocated_segments = segments;
+        }
+        segments[input->path.count++] = part;
         start += size + (separator != NULL);
     }
+    input->path.segments = segments;
     return KVSPACE_OK;
 }
 
-KVSPACE_PUBLIC int kvspaceKeyFromText(const char *text, uint64_t length, kvspace_text_format_t format,
-                                      const kvspace_anchor_t *anchor, uint8_t *data, uint64_t capacity,
-                                      kvspace_key_t *key) {
-    if (!text || (unsigned)format > KVSPACE_TEXT_STRICT || (length && *text == SEPARATOR) == (anchor != NULL))
+static int split_binary(path_input_t *input, const kvspace_key_t *key) {
+    uint64_t capacity = sizeof input->local / sizeof *input->local;
+    int status = decode_segments(key, input->local, capacity, &input->path.count);
+    if (status || input->path.count <= capacity)
+        return status;
+    uint64_t count = input->path.count;
+    if (count > SIZE_MAX / sizeof *input->local)
+        return KVSPACE_CAPACITY;
+    input->allocated_segments = malloc(count * sizeof *input->local);
+    if (!input->allocated_segments)
+        return KVSPACE_BACKEND;
+    input->path.segments = input->allocated_segments;
+    return decode_segments(key, input->allocated_segments, count, &input->path.count);
+}
+
+int open_path(path_input_t *input, const kvspace_key_t *key) {
+    input->allocated_segments = NULL;
+    input->allocated_text = NULL;
+    if (!key)
         return KVSPACE_INVALID;
-    uint8_t *scratch = NULL;
-    if (format == KVSPACE_TEXT_STRICT && memchr(text, '%', length)) {
-        scratch = malloc(length);
-        if (!scratch)
-            return KVSPACE_BACKEND;
-    }
-    writer_t writer = {0};
-    int status = parse_text(&writer, (const uint8_t *)text, length, format, anchor, scratch);
-    if (!status) {
-        *key = (kvspace_key_t){NULL, writer.length, anchor};
-        if (data && capacity < writer.length)
-            status = KVSPACE_CAPACITY;
-        else if (data) {
-            writer = (writer_t){data, 0};
-            status = parse_text(&writer, (const uint8_t *)text, length, format, anchor, scratch);
-            key->data = data;
+    input->path = (kvspace_key_t){.segments = input->local, .anchor = key->anchor, .format = KVSPACE_KEY_SEGMENTS};
+    switch (key->format) {
+    case KVSPACE_KEY_BINARY:
+        return split_binary(input, key);
+    case KVSPACE_KEY_SEGMENTS:
+        if ((key->count && !key->segments) || key->count > SIZE_MAX / sizeof *key->segments)
+            return KVSPACE_INVALID;
+        for (uint64_t index = 0; index < key->count; ++index) {
+            const kvspace_segment_t *part = key->segments + index;
+            int status = validate_segment(part);
+            if (status)
+                return status;
+            if (!part->directory && index + 1 < key->count)
+                return KVSPACE_INVALID;
         }
+        input->path = *key;
+        break;
+    case KVSPACE_TEXT_LITERAL:
+    case KVSPACE_TEXT_STRICT: {
+        int status = parse_text(input, key);
+        if (status)
+            return status;
+        break;
     }
-    free(scratch);
+    default:
+        return KVSPACE_INVALID;
+    }
+    return input->path.count && at_root(key->anchor) && reserved_name(input->path.segments)
+               ? KVSPACE_INVALID : KVSPACE_OK;
+}
+
+static int write_segment(writer_t *writer, const kvspace_segment_t *part) {
+    uint8_t code = part->type;
+    if (!code && part->length <= SHORT_LIMIT)
+        code = LAST_SCALAR + part->length;
+    uint8_t header[11] = {code | (part->directory << 7)};
+    unsigned size = 1;
+    if (!code) {
+        uint64_t length = part->length;
+        while (length >= 128) {
+            header[size++] = 128 | (length & 127);
+            length >>= 7;
+        }
+        header[size++] = length;
+    }
+    if (writer->length > SIZE_MAX - part->length - size)
+        return KVSPACE_CAPACITY;
+    append(writer, header, size);
+    append(writer, part->data, part->length);
+    return KVSPACE_OK;
+}
+
+KVSPACE_PUBLIC int kvspaceKeyEncode(const kvspace_key_t *source, uint8_t *data, uint64_t capacity, kvspace_key_t *key) {
+    path_input_t input;
+    int status = open_path(&input, source);
+    for (unsigned pass = 0; !status && pass < 2; ++pass) {
+        writer_t writer = {pass ? data : NULL, 0};
+        for (uint64_t index = 0; !status && index < input.path.count; ++index)
+            status = write_segment(&writer, input.path.segments + index);
+        if (status)
+            break;
+        *key = (kvspace_key_t){.data = writer.data, .length = writer.length,
+                               .anchor = input.path.anchor, .format = KVSPACE_KEY_BINARY};
+        if (!data)
+            break;
+        if (writer.length > capacity)
+            status = KVSPACE_CAPACITY;
+    }
+    close_path(&input);
+    return status;
+}
+
+KVSPACE_PUBLIC int kvspaceKeyToText(const kvspace_key_t *key, kvspace_key_format_t format,
+                                    char *text, uint64_t capacity, uint64_t *length) {
+    if (format != KVSPACE_TEXT_LITERAL && format != KVSPACE_TEXT_STRICT)
+        return KVSPACE_INVALID;
+    path_input_t input;
+    int status = open_path(&input, key);
+    for (unsigned pass = 0; !status && pass < 2; ++pass) {
+        writer_t writer = {pass ? (uint8_t *)text : NULL, 0};
+        if (!key->anchor)
+            append(&writer, KVSPACE_DIR_INDEX_SUF, 1);
+        for (uint64_t index = 0; index < input.path.count; ++index) {
+            const kvspace_segment_t *part = input.path.segments + index;
+            if (format == KVSPACE_TEXT_LITERAL) {
+                if (part->type != KVSPACE_STRING) {
+                    status = KVSPACE_INVALID;
+                    break;
+                }
+                append(&writer, part->data, part->length);
+            } else if (part->type == KVSPACE_STRING)
+                print_string(&writer, part->data, part->length);
+            else
+                print_scalar(&writer, part);
+            if (part->directory)
+                append(&writer, KVSPACE_DIR_INDEX_SUF, 1);
+        }
+        if (status)
+            break;
+        *length = writer.length;
+        if (!text)
+            break;
+        if (capacity <= *length)
+            status = KVSPACE_CAPACITY;
+    }
+    if (!status && text)
+        text[*length] = 0;
+    close_path(&input);
     return status;
 }

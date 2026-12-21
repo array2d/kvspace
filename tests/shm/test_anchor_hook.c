@@ -29,10 +29,10 @@ int main(void) {
         fprintf(stderr, "FAIL: connect %s\n", dsn);
         return 1;
     }
-    int rc = kvspaceMkindex(h, "/d/");
+    int rc = kvspaceMakeIndex(h, KVSPACE_LITERAL("/d/", NULL));
     CHECK(rc == KVSPACE_OK,"mkindex /d/ rc=%d", rc);
     uint64_t off = 0;
-    rc = kvspaceRealloc(h, "/d/x", NULL, 8, 0, &off);
+    rc = kvspaceRealloc(h, KVSPACE_LITERAL("/d/x", NULL), 8, 0, &off);
     CHECK(rc == KVSPACE_OK,"realloc /d/x rc=%d", rc);
     uint8_t *base = kvspaceXvalueInProcessAddress(h);
     CHECK(base != NULL, "in-process address must not be NULL for shm");
@@ -41,7 +41,7 @@ int main(void) {
             base[off + KVSPACE_XVALUE_HEAD_LEN + (uint64_t)i] = (uint8_t)(i + 1);
     }
     kvspace_anchor_t anchor = {0};
-    rc = kvspaceAnchorOf(h, "/d/", &anchor);
+    rc = kvspaceAnchorOf(h, KVSPACE_LITERAL("/d/", NULL), &anchor);
     CHECK(rc == KVSPACE_OK,"anchor_of /d/ rc=%d", rc);
     CHECK(anchor.node_offset > 0, "anchor 必须是正的 key 区偏移，实际 %llu",
           (unsigned long long)anchor.node_offset);
@@ -50,7 +50,7 @@ int main(void) {
     CHECK(anchor.flags == KVSPACE_ANCHOR_FLAG_INDEX,
           "anchor.flags 应含 INDEX，实际 %u", anchor.flags);
     uint64_t child_off = 0;
-    rc = kvspaceResolveOffset(h, "x", &anchor, &child_off);
+    rc = kvspaceResolveOffset(h, KVSPACE_LITERAL("x", &anchor), &child_off);
     CHECK(rc == KVSPACE_OK,
           "用 anchor 解析相对后缀 x 必须成功（rc=%d）—— "
           "否则这个 anchor 就不是可用锚点",
@@ -59,40 +59,40 @@ int main(void) {
           "经 anchor 解析出的偏移应与 Realloc 返回的一致：%llu vs %llu",
           (unsigned long long)child_off, (unsigned long long)off);
     uint64_t parent_off = 0;
-    rc = kvspaceResolveOffset(h, "", &anchor, &parent_off);
+    rc = kvspaceResolveOffset(h, KVSPACE_LITERAL("", &anchor), &parent_off);
     CHECK(rc == KVSPACE_OK,"空后缀解析到父节点自身 rc=%d", rc);
     static const char *const siblings[] = {"/d/a", "/d/b", "/d/c", "/d/d",
                                            "/d/e"};
     for (size_t i = 0; i < sizeof siblings / sizeof siblings[0]; i++) {
         uint64_t sibling_off = 0;
-        rc = kvspaceRealloc(h, siblings[i], NULL, 1, 0, &sibling_off);
+        rc = kvspaceRealloc(h, KVSPACE_LITERAL(siblings[i], NULL), 1, 0, &sibling_off);
         CHECK(rc == KVSPACE_OK,"realloc %s rc=%d", siblings[i], rc);
     }
     int64_t child_count = 0;
     uint64_t max_name_length = 0;
-    rc = kvspaceListlen(h, "/d/", &child_count, &max_name_length);
+    rc = kvspaceListLength(h, KVSPACE_LITERAL("/d/", NULL), &child_count, &max_name_length);
     CHECK(rc == KVSPACE_OK && child_count == 6,"/d/ 必须有 6 个子项：rc=%d n=%lld",
           rc, (long long)child_count);
     uint64_t grown_off = 0;
-    rc = kvspaceResolveOffset(h, "x", &anchor, &grown_off);
+    rc = kvspaceResolveOffset(h, KVSPACE_LITERAL("x", &anchor), &grown_off);
     CHECK(rc == KVSPACE_OK && grown_off == off,
           "成员增加后旧 anchor 仍须解析到同一偏移：rc=%d "
           "off=%llu vs %llu",
           rc, (unsigned long long)grown_off, (unsigned long long)off);
-    rc = kvspaceResolveOffset(h, "/d/x", &anchor, &child_off);
+    rc = kvspaceResolveOffset(h, KVSPACE_LITERAL("/d/x", &anchor), &child_off);
     CHECK(rc == KVSPACE_INVALID, "绝对后缀必须 INVALID（rc=%d）", rc);
     kvspace_anchor_t no_flag = anchor;
     no_flag.flags = 0;
-    rc = kvspaceResolveOffset(h, "x", &no_flag, &child_off);
+    rc = kvspaceResolveOffset(h, KVSPACE_LITERAL("x", &no_flag), &child_off);
     CHECK(rc == KVSPACE_ANCHOR_INVALID,
           "flags 不含 INDEX 必须 ANCHOR_INVALID（rc=%d）", rc);
     kvspace_anchor_t untouched = {0};
-    rc = kvspaceAnchorOf(h, "/d/x", &untouched);
+    rc = kvspaceAnchorOf(h, KVSPACE_LITERAL("/d/x", NULL), &untouched);
     CHECK(rc == KVSPACE_NOT_INDEX, "值 key 不是 index，必须 NOT_INDEX（rc=%d）",
           rc);
     CHECK(untouched.node_offset == 0, "失败时不得写 out_anchor，实际 %llu",
           (unsigned long long)untouched.node_offset);
-    rc = kvspaceAnchorOf(h, "/no-such-parent/", &untouched);
+    rc = kvspaceAnchorOf(h, KVSPACE_LITERAL("/no-such-parent/", NULL), &untouched);
     CHECK(rc == KVSPACE_MISSING,
           "不存在的父节点必须 MISSING（rc=%d，期望 %d）", rc, KVSPACE_MISSING);
     CHECK(untouched.node_offset == 0, "失败时不得写 out_anchor，实际 %llu",

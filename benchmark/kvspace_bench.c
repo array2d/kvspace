@@ -77,7 +77,7 @@ static void suite_q1(void) {
     }
     uint64_t off = 0;
     uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    if (kvspaceRealloc(h, "/bench/k", NULL, 8, 0, &off) != 0) {
+    if (kvspaceRealloc(h, KVSPACE_LITERAL("/bench/k", NULL), 8, 0, &off) != 0) {
         emit_skipped("kvspace", "write-8B", "p50", "realloc failed");
         kvspaceClose(h);
         return;
@@ -91,12 +91,12 @@ static void suite_q1(void) {
     uint8_t *base = kvspaceXvalueInProcessAddress(h);
     for (int i = 0; i < Q1_WARMUP; i++) {
         uint64_t o = 0;
-        kvspaceResolveOffset(h, "/bench/k", NULL, &o);
+        kvspaceResolveOffset(h, KVSPACE_LITERAL("/bench/k", NULL), &o);
     }
     for (int i = 0; i < Q1_ITERS; i++) {
         double t0 = now_ns();
         uint64_t o = 0;
-        if (kvspaceResolveOffset(h, "/bench/k", NULL, &o) == 0 &&
+        if (kvspaceResolveOffset(h, KVSPACE_LITERAL("/bench/k", NULL), &o) == 0 &&
             base) {
             memcpy(base + o + KVSPACE_XVALUE_HEAD_LEN, payload, 8);
         }
@@ -122,7 +122,7 @@ static void suite_q2(void) {
     }
     char key[64];
     uint64_t off_before = 0;
-    if (kvspaceRealloc(h, "/bench/probe", NULL, 8, 0, &off_before) != 0) {
+    if (kvspaceRealloc(h, KVSPACE_LITERAL("/bench/probe", NULL), 8, 0, &off_before) != 0) {
         emit_skipped("kvspace", "address-stable-after-grow", "correct",
                      "probe realloc failed");
         kvspaceClose(h);
@@ -134,14 +134,14 @@ static void suite_q2(void) {
     for (int i = 0; i < Q2_FILL_KEYS; i++) {
         uint64_t o = 0;
         snprintf(key, sizeof key, "/bench/fill%06d", i);
-        if (kvspaceRealloc(h, key, NULL, Q2_FILL_BYTES, 0, &o) != 0)
+        if (kvspaceRealloc(h, KVSPACE_LITERAL(key, NULL), Q2_FILL_BYTES, 0, &o) != 0)
             break;
         uint8_t *b = kvspaceXvalueInProcessAddress(h);
         if (b)
             memset(b + o + KVSPACE_XVALUE_HEAD_LEN, (uint8_t)(i & 0xFF), Q2_FILL_BYTES);
     }
     uint64_t off_after = 0;
-    int resolved = kvspaceResolveOffset(h, "/bench/probe", NULL, &off_after);
+    int resolved = kvspaceResolveOffset(h, KVSPACE_LITERAL("/bench/probe", NULL), &off_after);
     uint8_t *base1 = kvspaceXvalueInProcessAddress(h);
     int same = 0;
     if (resolved == 0 && base1) {
@@ -170,8 +170,8 @@ static void *q3_thread(void *arg) {
     for (int i = 0; i < w->iters; i++) {
         uint64_t off = 0;
         snprintf(key, sizeof key, "%se%06d", dir, i);
-            if (kvspaceRealloc(h, key, NULL, 64, 0, &off) == 0)
-            kvspaceFree(h, key, NULL);
+            if (kvspaceRealloc(h, KVSPACE_LITERAL(key, NULL), 64, 0, &off) == 0)
+            kvspaceFree(h, KVSPACE_LITERAL(key, NULL));
     }
     w->elapsed_ns = (uint64_t)(now_ns() - t0);
     kvspaceClose(h);
@@ -224,7 +224,7 @@ static void suite_q4(void) {
         for (int i = 0; i < Q4_KEYS; i++) {
             uint64_t off = 0;
             snprintf(key, sizeof key, "/bench/recover%04d", i);
-            if (kvspaceRealloc(h, key, NULL, 8, 0, &off) != 0)
+            if (kvspaceRealloc(h, KVSPACE_LITERAL(key, NULL), 8, 0, &off) != 0)
                 _exit(3);
             uint8_t *b = kvspaceXvalueInProcessAddress(h);
             int64_t marker = i;
@@ -251,7 +251,7 @@ static void suite_q4(void) {
     for (int i = 0; i < Q4_KEYS; i++) {
         uint64_t off = 0;
         snprintf(key, sizeof key, "/bench/recover%04d", i);
-        if (kvspaceResolveOffset(h, key, NULL, &off) != 0) {
+        if (kvspaceResolveOffset(h, KVSPACE_LITERAL(key, NULL), &off) != 0) {
             missing++;
             continue;
         }

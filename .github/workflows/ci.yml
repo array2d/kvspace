@@ -25,12 +25,14 @@ jobs:
             language=c
             case "$compiler" in *++) language=c++ ;; esac
             for enabled in 0 1; do
-              "$compiler" -Iinclude -x "$language" -DKVSPACE_WARN_UNANCHORED_KEY="$enabled" \
+              "$compiler" -O2 -Iinclude -x "$language" -DKVSPACE_WARN_UNANCHORED_KEY="$enabled" \
                 -c - -o /dev/null 2> "$RUNNER_TEMP/warnings" <<'SOURCE'
           #include <kvspace/kvspace.h>
           int probe(void *space, const kvspace_anchor_t *anchor, uint64_t *offset) {
-              int status = kvspaceResolveOffset(space, "member", anchor, offset);
-              return status + kvspaceResolveOffset(space, "/root/member", 0, offset);
+              const kvspace_key_t relative = kvspaceLiteralKey("member", anchor);
+              static const kvspace_key_t absolute = {{0}, {0}, 0, KVSPACE_KEY_BINARY};
+              int status = kvspaceResolveOffset(space, &relative, offset);
+              return status + kvspaceResolveOffset(space, &absolute, offset);
           }
           SOURCE
               cat "$RUNNER_TEMP/warnings"

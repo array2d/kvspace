@@ -42,7 +42,7 @@ fi
 
 LIB_DIR="$RELEASE_DIR/lib"
 INC_DIR="$RELEASE_DIR/include/kvspace"
-SONAME_FILE="$LIB_DIR/libkvspace.so.3.0.0"
+SONAME_FILE="$LIB_DIR/libkvspace.so.4.0.0"
 
                                                   
  
@@ -88,7 +88,7 @@ if [ ! -d "$LIB_DIR" ]; then
 else
                                                               
     mapfile -t found < <(cd "$LIB_DIR" && ls -1 libkvspace.so* 2>/dev/null | sort)
-    expected=(libkvspace.so libkvspace.so.3 libkvspace.so.3.0.0)
+    expected=(libkvspace.so libkvspace.so.4 libkvspace.so.4.0.0)
     missing=(); extra=()
     for e in "${expected[@]}"; do
         printf '%s\n' "${found[@]}" | grep -qx -- "$e" || missing+=("$e")

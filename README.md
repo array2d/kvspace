@@ -4,7 +4,7 @@ KVSpace 的存储层实现：一个 `.so`，两个层次，互不越界。
 
 | 层 | 头 | 符号 |
 |---|---|---|
-| 存储 ABI | `kvspace.h` | 30 个，含 9 个分段路径入口、4 个二进制路径操作和 4 个转换接口 |
+| 存储 ABI | `kvspace.h` | 17 个，含 11 个键操作、3 个转换接口和 3 个连接及映射接口 |
 | 字节层 | `kvspace_xvalue.h` | 3 个：XvalueGetAttr / XvalueSetAttr / XvalueHeadEffectiveLen |
 | 存储常量 | `const.h` | 1 个：`kvspaceConstStorage` |
 
@@ -42,7 +42,7 @@ reallen）：**任何读写路径见到它都必须拒**——那是「写读双
 
 文本入口以 `/` 分段，绝对路径从根开始，锚点后缀从目录开始。末尾的 `/` 表示目录。
 `/a` 和 `/a/` 可以分别绑定值。`//` 和根下的 `.kvspace-meta` 保留。
-文本中的数字始终是字符串。段长、总长和深度没有 1,024 字节或固定层数限制。
+没有类型前缀的数字始终是字符串。段长、总长和深度没有 1,024 字节或固定层数限制。
 
 每个父节点按类型和原始字节识别直接成员。普通键和目录共用名字，各有一个值偏移。
 只要存在后代，列举就能看到该目录前缀。只有显式绑定值的键可以解析偏移，目录有值后才能签发锚点。
@@ -71,9 +71,27 @@ reallen）：**任何读写路径见到它都必须拒**——那是「写读双
 目录内查找独立于名字去重。小目录按子成员链查找，创建时用已计算的成员哈希排除不匹配项。
 第七个成员触发目录哈希索引，命中后核对类型、长度和完整载荷。列举沿直接子成员链遍历，排序由调用方负责。
 
-### 类型化路径
+### 统一的键参数
 
-`kvspace_path_t` 由段数组、段数和可选锚点组成。每个 `kvspace_segment_t` 按顺序提供
+所有接收键的存储操作都使用 `const kvspace_key_t *`。每个键自带格式和可选的 `anchor`。
+复制时源和目标可以采用不同格式、不同起点。只有分段表示使用段数，其他表示均使用字节数。
+输入格式按编号升序排列。
+
+| 编号 | `format` | 有效字段 | 示例 |
+|---:|---|---|---|
+| 1 | `KVSPACE_KEY_BINARY` | `data`、`length` | `06 2F` 表示整数 47 |
+| 2 | `KVSPACE_KEY_SEGMENTS` | `segments`、`count` | 直接引用分散的载荷 |
+| 3 | `KVSPACE_TEXT_LITERAL` | `text`、`length` | `/@uint8:47` 表示字面名字 |
+| 4 | `KVSPACE_TEXT_STRICT` | `text`、`length` | `/@uint8:47` 表示整数 47 |
+
+未指定格式或格式未知时返回 `KVSPACE_INVALID`。格式描述整条路径的表示方式。
+每段的 `type` 独立描述字符串、布尔、整数或浮点等名字类型，允许同一路径混用。
+文本长度不计结尾零。C 调用可以写成 `kvspaceFree(store, KVSPACE_LITERAL("state", thread))`。
+C 和 C++ 均可用 `kvspaceLiteralKey(text, anchor)` 从以零结尾的字符串构造一个可复用的键。
+
+### 分段路径
+
+每个 `kvspace_segment_t` 按顺序提供
 数据地址、字节数、类型和目录标记。中间段必须是目录，末段由调用方指定 0 或 1。
 零段表示起点自身。输入内存只需在调用期间有效。
 
@@ -100,18 +118,19 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
         {&identifier, sizeof identifier, KVSPACE_UINT64, 1},
         {"state", 5, KVSPACE_STRING, 0}
     };
-    kvspace_path_t path = {parts, 2, threads};
-    return kvspacePathRealloc(store, &path, 8, 0, offset);
+    kvspace_key_t path = {.segments = parts, .count = 2, .anchor = threads,
+                          .format = KVSPACE_KEY_SEGMENTS};
+    return kvspaceRealloc(store, &path, 8, 0, offset);
 }
 ```
 
-使用 `kvspacePathMakeIndex` 显式创建编号目录后，`kvspacePathAnchorOf` 可签发该目录的锚点。
-其余操作包括 `kvspacePathResolveOffset`、`kvspacePathFree`、`kvspacePathCopy`、
-`kvspacePathCopyTree` 和 `kvspacePathDeleteTree`。单键操作区分普通键和目录。
+使用 `kvspaceMakeIndex` 显式创建编号目录后，`kvspaceAnchorOf` 可签发该目录的锚点。
+其余操作包括 `kvspaceResolveOffset`、`kvspaceFree`、`kvspaceCopy`、
+`kvspaceCopyTree` 和 `kvspaceDeleteTree`。单键操作区分普通键和目录。
 子树操作包含起点的两种绑定及全部后代。复制子树会替换目标，源和目标不得互为祖先。
 复制需要临时容纳整份新值，预分配失败保留原目标。
 
-`kvspacePathList` 返回直接成员的类型、长度、原始字节和目录标记。第一次传入清零的
+`kvspaceListMembers` 返回直接成员的类型、长度、原始字节和目录标记。第一次传入清零的
 `kvspace_listing_t`，按返回的 `count` 和 `bytes` 分配 `members` 数组和 `data` 字节区，
 填写 `member_capacity` 和 `data_capacity` 后再次调用。若期间目录变大，容量不足返回
 `KVSPACE_CAPACITY` 并给出新的需求量。返回的段只引用调用方的字节区，可以直接用于相对查询。
@@ -120,7 +139,7 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 
 ### 二进制路径与文本转换
 
-`kvspace_key_t` 保存连续字节的地址、长度和可选的锚点指针。字节中不保存指针、路径分隔符或
+`KVSPACE_KEY_BINARY` 保存连续字节的地址、长度和可选的锚点指针。字节中不保存指针、路径分隔符或
 结尾零。无锚点时文本从根 `/` 开始，有锚点时只写相对后缀。零字节编码表示起点自身，
 对应根路径 `/` 或相对空串。相同后缀在不同起点下可以表示不同对象。
 
@@ -137,21 +156,21 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 | `/@uint32:3/` | `88 03 00 00 00` | 编号 3 的目录 |
 | `/%40uint8:47` | `19 40 75 69 6E 74 38 3A 34 37` | 字面名字 `@uint8:47` |
 
-- `kvspaceKeyFromText` 与 `kvspaceKeyToText` 显式选用文本格式。`KVSPACE_TEXT_LITERAL` 与
+- `kvspaceKeyToText` 可将任意格式的键输出为指定文本格式。`KVSPACE_TEXT_LITERAL` 与
   原字符串路径一致，所有名字按原字节处理，输出遇到标量返回 `KVSPACE_INVALID`。
   `KVSPACE_TEXT_STRICT` 支持类型前缀。整数只接受对应位宽内的最短十进制，布尔值为
   `@bool:true` 和 `@bool:false`。浮点用小写类型名、点号和定宽大写十六进制位模式，
   如 `@float32.e8m23:0x80000000` 表示负零，文本中高位在前。
 - 严格文本的字符串按 UTF-8 原样书写。段首的 `@`、所有 `%`、ASCII 控制字节、删除字符
   和无法解码的字节必须使用大写 `%HH`。不允许多余转义、零字节、转义斜杠或空段。
-- `kvspaceKeyEncode` 将分段路径写入连续缓冲。`kvspaceKeyDecode` 把段描述符写入调用方数组，
-  载荷直接引用原二进制缓冲，可供 `kvspacePathList`、复制和子树操作使用。两种转换都保留锚点。
+- `kvspaceKeyEncode` 将任意格式的键编码到连续缓冲。`kvspaceKeyDecode` 将二进制路径解码到调用方的段数组，
+  载荷直接引用原二进制缓冲，可供 `kvspaceListMembers`、复制和子树操作使用。两种转换都保留锚点。
   列举得到的每个成员是一条单段相对路径，不能把整份成员列表当作一条路径。
 - 输入与输出缓冲须分离，传空输出缓冲可探测所需容量。容量不足返回 `KVSPACE_CAPACITY`，
   并报告所需字节数或段数，不写部分结果。文本长度不计结尾零，输出容量需额外留一字节。
   调用方须在使用视图期间保持缓冲和锚点有效，转换本身不访问存储。
-- `kvspaceKeyResolveOffset`、`kvspaceKeyAnchorOf`、`kvspaceKeyRealloc` 和 `kvspaceKeyFree`
-  直接接收二进制路径。先完整验证，再访问索引。前八段描述符使用栈空间，更深的路径临时分配数组。
+- 各操作先完整验证路径，再访问索引。分段路径直接引用输入数组。二进制和文本路径的前八段描述符
+  使用栈空间，更深的路径临时分配数组。严格文本直接解析成路径段，可按需提前编码并复用。
 
 下面从已有的线程锚点查询编号为 3 的栈目录。二进制路径可重复使用。
 
@@ -160,23 +179,26 @@ int stack_directory(void *store, const kvspace_anchor_t *thread, kvspace_anchor_
     const char text[] = "@uint32:3/";
     uint8_t data[5];
     kvspace_key_t key;
-    int status = kvspaceKeyFromText(text, sizeof text - 1, KVSPACE_TEXT_STRICT,
-                                    thread, data, sizeof data, &key);
-    return status ? status : kvspaceKeyAnchorOf(store, &key, stack);
+    kvspace_key_t source = {.text = text, .length = sizeof text - 1, .anchor = thread,
+                            .format = KVSPACE_TEXT_STRICT};
+    int status = kvspaceKeyEncode(&source, data, sizeof data, &key);
+    return status ? status : kvspaceAnchorOf(store, &key, stack);
 }
 ```
 
 ## 公共二进制接口
 
-本分支使用 `libkvspace.so.3`。锚点深度、列举容量、长度和计数均使用 64 位字段。
+本分支使用 `libkvspace.so.4`。使用第 3 版接口的调用方需要更新声明并重新编译。
+查询、分配和释放的锚点移入键。旧的分段和二进制操作合并到统一入口。目录、复制及长度查询
+使用 `kvspaceMakeIndex`、`kvspaceDeleteTree`、`kvspaceCopy`、`kvspaceCopyTree` 和
+`kvspaceListLength`。本次接口统一保持共享文件布局不变。
 目录世代改变了共享节点的含义，当前库拒绝打开 v0.3.37 的旧存储。
 需要保留旧数据时，请先用对应的旧程序导出，再向独立的新库导入。
 
 - 必填指针须有效。成功返回 `KVSPACE_OK`，错误码见 [kvspace.h](include/kvspace/kvspace.h)。
   查询偏移和重新分配在失败时清零偏移，签发锚点只在成功时写入结果。
-- 文本接口 `kvspaceResolveOffset`、`kvspaceRealloc` 和 `kvspaceFree` 的第三个参数为锚点。
-  传空指针时使用绝对路径，传锚点时使用相对后缀。空后缀表示目录自身。
-  编译调用方时设置 `-DKVSPACE_WARN_UNANCHORED_KEY=1`，可提示静态确定从根开始的查询。
+- 键的 `anchor` 为空时使用绝对路径，传锚点时使用相对后缀。空后缀表示目录自身。
+  编译调用方时设置 `-DKVSPACE_WARN_UNANCHORED_KEY=1`，可提示静态确定从根开始的查询。GCC 需要开启优化以识别常量锚点。
 - 仅使用同一存储实例签发的原始锚点。`depth` 计入路径载荷及分隔字节，根为 1。
   目录绑定建立时从全库结构计数器取得非零 `epoch`，解绑时清零。每次相对操作在索引锁内校验
   位置、深度、标志和目录世代。调整值大小、增删子项不改变该目录的世代。解绑、删除子树或替换
@@ -220,18 +242,18 @@ kvlang 仓的 `tutorial-c/` 与 `bindings/{py,rust}/`。
 ## Install
 
 ```bash
-cmake --install build                   # libkvspace.so.3 + include/ + kvspace.pc
+cmake --install build                   # libkvspace.so.4 + include/ + kvspace.pc
 ```
 
 ## 目录
 
 ```
-include/kvspace/kvspace.h          # 权威存储 ABI 头（30 符号）
+include/kvspace/kvspace.h          # 权威存储 ABI 头（17 符号）
 include/kvspace/kvspace_xvalue.h   # 字节层：head 布局 + attr 读写（3 符号）
 include/kvspace/const.h            # 存储常量 + kvspaceConstStorage()
 src/kvspace.c                      # 共享存储连接与区域映射
-src/kvspace_key.c                  # 路径段、目录索引与树操作
-src/kvspace_path_encoding.c        # 二进制路径和文本转换
+src/kvspace_key.c                  # 目录索引与树操作
+src/kvspace_path_encoding.c        # 统一键解析、二进制路径和文本转换
 src/kvspace_name_tree.c            # 字符串名字树与引用回收
 src/kvspace_xvalue_internal.c      # 值头写入和释放分配
 src/kvspace_recovery.c             # 跨进程读写同步和进程失效检测
