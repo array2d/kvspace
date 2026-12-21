@@ -15,6 +15,7 @@ add_library(kvspace SHARED
     src/kvspace.c
     src/kvspace_recovery.c
     src/kvspace_key.c
+    src/kvspace_path_encoding.c
     src/kvspace_name_tree.c
     src/kvspace_xvalue_internal.c
     src/xvalue_head.c

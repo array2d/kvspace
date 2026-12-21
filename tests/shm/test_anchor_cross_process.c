@@ -297,8 +297,8 @@ int main(void) {
               KVSPACE_OK,"realloc /other/x");
     kvspace_anchor_t after = {0};
     CHECK(kvspaceAnchorOf(h, "/p/", &after) == KVSPACE_OK,"anchor_of /p/ after insert");
-    CHECK(after.epoch != anchor.epoch,
-          "gen_epoch 应变化：before=%llu after=%llu",
+    CHECK(after.epoch == anchor.epoch,
+          "目录绑定世代应保持不变：before=%llu after=%llu",
           (unsigned long long)anchor.epoch, (unsigned long long)after.epoch);
     CHECK(gate_write(down[1], '2') == 0, "write gate 2 failed");
     CHECK(gate_read(up[0], &gate) == 0 && gate == 1,
@@ -354,8 +354,8 @@ int main(void) {
         CHECK(moved.node_offset == old_anchor.node_offset,
               "anchor node moved after growth (offset %llu)",
               (unsigned long long)old_anchor.node_offset);
-        CHECK(moved.epoch != old_anchor.epoch,
-              "epoch did not advance after growth (%llu)",
+        CHECK(moved.epoch == old_anchor.epoch,
+              "directory epoch changed after growth (%llu)",
               (unsigned long long)old_anchor.epoch);
         CHECK(run_child_relative(dsn, h, &old_anchor, "c", c_offset, body,
                                  sizeof body) == 0,

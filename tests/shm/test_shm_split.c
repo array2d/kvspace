@@ -210,7 +210,7 @@ static void test_immediate_reuse(const char *directory) {
   CHECK(kvspaceRealloc(writer, "/marker", NULL, 0, 0, &offset) == KVSPACE_OK, "reuse directory space");
   CHECK(kvspaceRealloc(writer, "/new", NULL, 480, 0, &offset) == KVSPACE_OK && offset == original,
         "reuse member before next reader call");
-  CHECK(kvspaceResolveOffset(reader, "x", &anchor, &offset) == KVSPACE_MISSING, "member removed");
+  CHECK(kvspaceResolveOffset(reader, "x", &anchor, &offset) == KVSPACE_ANCHOR_INVALID, "directory anchor expired");
   CHECK(kvspaceResolveOffset(reader, "/frame/", NULL, &offset) == KVSPACE_MISSING, "directory removed");
   CHECK(kvspaceRealloc(writer, "/failed", NULL, 0, 0, &offset) == KVSPACE_BACKEND, "full store");
   CHECK(kvspaceResolveOffset(reader, "/failed", NULL, &offset) == KVSPACE_MISSING, "no key without value");

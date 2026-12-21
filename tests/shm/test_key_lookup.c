@@ -343,8 +343,9 @@ static void test_typed_paths(void *store, const char *address) {
     assert(!kvspacePathCopy(store, &destination, &relative));
     assert(!kvspacePathDeleteTree(other, &absolute));
     assert(kvspacePathResolveOffset(store, &relative, &offset) == KVSPACE_MISSING);
-    assert(!kvspaceRealloc(store, "state", &thread, 8, 0, &offset));
+    assert(kvspaceRealloc(store, "state", &thread, 8, 0, &offset) == KVSPACE_ANCHOR_INVALID);
     assert(!kvspacePathMakeIndex(store, &relative));
+    assert(kvspaceRealloc(store, "state", &thread, 8, 0, &offset) == KVSPACE_ANCHOR_INVALID);
     assert(!kvspacePathDeleteTree(store, &parent));
     assert(!kvspacePathDeleteTree(store, &destination));
     assert(!kvspaceDeltree(store, "/copy"));
@@ -443,17 +444,16 @@ static void test_shared_names(void *store, const char *address) {
     assert(!kvspaceDeltree(other, "/many/"));
     assert(!kvspaceDeltree(other, "/left/"));
     assert(kvspaceTestNameReferences(store, member) == 1);
-    assert(kvspaceTestNameReferences(store, "dup") == 3);
+    assert(kvspaceTestNameReferences(store, "dup") == 2);
     snprintf(key, sizeof key, "/replica/dup/%s", member);
     assert(!kvspaceResolveOffset(other, key, NULL, &offset));
     assert(!kvspaceDeltree(other, "/replica/"));
     assert(kvspaceTestNameReferences(store, member) == 0);
     assert(!kvspaceResolveOffset(other, "/right/dup", NULL, &offset) && offset == second);
     assert(!kvspaceFree(other, "/right/dup", NULL));
-    assert(kvspaceTestNameReferences(store, "dup") == 1);
-    assert(!kvspaceRealloc(other, member, &left, 8, 0, &offset));
-    assert(kvspaceTestNameReferences(store, member) == 1);
-    assert(!kvspaceFree(store, member, &left));
+    assert(!kvspaceTestNameReferences(store, "dup"));
+    assert(kvspaceRealloc(other, member, &left, 8, 0, &offset) == KVSPACE_ANCHOR_INVALID);
+    assert(kvspaceFree(store, member, &left) == KVSPACE_ANCHOR_INVALID);
     assert(kvspaceTestNameReferences(other, member) == 0);
     kvspaceClose(other);
 }
@@ -487,7 +487,7 @@ static void test_long_paths(void *store) {
     assert(!kvspaceFree(store, key, NULL));
     assert(!kvspaceDeltree(store, "/twin/"));
     assert(!kvspaceDeltree(store, "/long/"));
-    assert(kvspaceResolveOffset(store, "item", &anchor, &offset) == KVSPACE_MISSING);
+    assert(kvspaceResolveOffset(store, "item", &anchor, &offset) == KVSPACE_ANCHOR_INVALID);
     memcpy(key, "/deep/", 6);
     for (size_t index = 0; index < 65536; ++index)
         memcpy(key + 6 + 2 * index, "n/", 2);
@@ -505,6 +505,133 @@ static void test_long_paths(void *store) {
     assert(kvspaceCpdir(store, "/missing/child", "/") == KVSPACE_INVALID);
     free(key);
 }
+static void test_encoding(void) {
+    static const char *const samples[] = {
+        "/", "/47/", "/@bool:false/@bool:true", "/@int8:-128/@int16:32767/@int32:-2147483648",
+        "/@int64:-9223372036854775808/@int64:9223372036854775807",
+        "/@uint8:47/@uint16:65535/@uint32:4294967295/@uint64:18446744073709551615/",
+        "/@float8.e4m3:0xFF/@float8.e5m2:0x00/@float16.e5m10:0x8000/@float16.e8m7:0x7FC1",
+        "/@float32.e8m23:0x80000000/@float64.e11m52:0x7FF8000000000001",
+        "/@float128.e15m112:0x000102030405060708090A0B0C0D0E0F",
+        "/%40bool:true/%25/%01%7F%FE/栈/é/%ED%A0%80/"
+    };
+    uint8_t data[512], copy[512];
+    char text[512];
+    uint64_t length;
+    kvspace_key_t key, encoded;
+    kvspace_segment_t segments[8];
+    kvspace_path_t path;
+    for (size_t index = 0; index < sizeof samples / sizeof *samples; ++index) {
+        const char *sample = samples[index];
+        size_t size = strlen(sample);
+        assert(!kvspaceKeyFromText(sample, size, KVSPACE_TEXT_STRICT, NULL, NULL, 0, &key));
+        assert(!key.data && !key.anchor);
+        uint64_t required = key.length;
+        if (required) {
+            data[0] = 42;
+            assert(kvspaceKeyFromText(sample, size, KVSPACE_TEXT_STRICT, NULL, data, required - 1, &key) == KVSPACE_CAPACITY);
+            assert(data[0] == 42 && key.length == required && !key.data);
+        }
+        assert(!kvspaceKeyFromText(sample, size, KVSPACE_TEXT_STRICT, NULL, data, required, &key));
+        assert(!kvspaceKeyToText(&key, KVSPACE_TEXT_STRICT, NULL, 0, &length) && length == size);
+        text[0] = 'x';
+        assert(kvspaceKeyToText(&key, KVSPACE_TEXT_STRICT, text, size, &length) == KVSPACE_CAPACITY && text[0] == 'x');
+        assert(!kvspaceKeyToText(&key, KVSPACE_TEXT_STRICT, text, size + 1, &length) && !strcmp(text, sample));
+        assert(!kvspaceKeyDecode(&key, NULL, 0, &path));
+        if (path.count) {
+            segments[0].length = 99;
+            assert(kvspaceKeyDecode(&key, segments, path.count - 1, &path) == KVSPACE_CAPACITY);
+            assert(!path.segments && segments[0].length == 99);
+        }
+        assert(!kvspaceKeyDecode(&key, segments, 8, &path));
+        assert(!kvspaceKeyEncode(&path, NULL, 0, &encoded) && encoded.length == required);
+        assert(!kvspaceKeyEncode(&path, copy, required, &encoded) && !memcmp(data, copy, required));
+    }
+    static const char *const invalid[] = {
+        "", "relative", "//", "/a//", "/.kvspace-meta/x", "/@string:1", "/@bytes:01", "/@bool:1",
+        "/@uint8:256", "/@uint8:-1", "/@int16:01", "/@int8:-0", "/@int8:-", "/@int32:+1", "/@int32:",
+        "/@int64:9223372036854775808", "/@int64:-9223372036854775809", "/@uint64:18446744073709551616",
+        "/@float32.e8m23:0x800", "/@float8.e4m3:0xff", "/%", "/%F", "/%00", "/%2F", "/%41", "/a%40",
+        "/%C3%A9", "/\xC3%A9", "/%C3\xA9", "/\xFF", "/\n", "/%ff"
+    };
+    for (size_t index = 0; index < sizeof invalid / sizeof *invalid; ++index)
+        assert(kvspaceKeyFromText(invalid[index], strlen(invalid[index]), KVSPACE_TEXT_STRICT,
+                                  NULL, data, sizeof data, &key) == KVSPACE_INVALID);
+    assert(kvspaceKeyFromText("/a\0b", 4, KVSPACE_TEXT_LITERAL, NULL, data, sizeof data, &key) == KVSPACE_INVALID);
+    static const uint8_t malformed[][11] = {
+        {1,2}, {9,47}, {17,47}, {17,0}, {17,'a',17,'b'}, {0,1,'a'}, {0,128},
+        {0,240,0}, {0,255,255,255,255,255,255,255,255,255,2}, {0,128,128,128,128,128,128,128,128,128,128}
+    };
+    const uint64_t sizes[] = {2,2,2,2,4,3,2,3,11,11};
+    for (size_t index = 0; index < sizeof sizes / sizeof *sizes; ++index) {
+        key = (kvspace_key_t){malformed[index], sizes[index], NULL};
+        assert(kvspaceKeyDecode(&key, segments, 8, &path) == KVSPACE_INVALID);
+        assert(kvspaceKeyToText(&key, KVSPACE_TEXT_STRICT, text, sizeof text, &length) == KVSPACE_INVALID);
+    }
+    memset(text, 'a', sizeof text);
+    text[0] = '/';
+    for (size_t size = 111; size <= 128; ++size) {
+        assert(!kvspaceKeyFromText(text, size + 1, KVSPACE_TEXT_LITERAL, NULL, data, sizeof data, &key));
+        assert(key.length == size + 1 + (size > 111) + (size >= 128));
+        assert(data[0] == (size == 111 ? 127 : 0));
+        assert(!kvspaceKeyDecode(&key, segments, 8, &path) && segments[0].length == size);
+    }
+}
+
+static void test_binary_operations(void *store) {
+    uint8_t data[128], suffix[64];
+    char text[128];
+    uint64_t length, offset, found;
+    kvspace_anchor_t anchor, current;
+    kvspace_key_t key, member;
+    const uint8_t truncated[] = {0x93, 'n', 'e', 'w', 9, 47};
+    key = (kvspace_key_t){truncated, sizeof truncated, NULL};
+    assert(kvspaceKeyRealloc(store, &key, 8, 0, &offset) == KVSPACE_INVALID && !offset);
+    assert(kvspaceKeyResolveOffset(store, &key, &offset) == KVSPACE_INVALID && !offset);
+    assert(!kvspaceTestNameReferences(store, "new"));
+    const char *name = "/@uint8:47/";
+    assert(!kvspaceKeyFromText(name, strlen(name), KVSPACE_TEXT_LITERAL, NULL, data, sizeof data, &key));
+    assert(!kvspaceKeyToText(&key, KVSPACE_TEXT_STRICT, text, sizeof text, &length) && !strcmp(text, "/%40uint8:47/"));
+    assert(!kvspaceKeyToText(&key, KVSPACE_TEXT_LITERAL, text, sizeof text, &length) && !strcmp(text, name));
+    assert(!kvspaceKeyRealloc(store, &key, 1, 0, &offset));
+    assert(!kvspaceResolveOffset(store, name, NULL, &found) && offset == found);
+    assert(!kvspaceKeyFromText(name, strlen(name), KVSPACE_TEXT_STRICT, NULL, data, sizeof data, &key));
+    assert(key.length == 2 && data[0] == 0x86 && data[1] == 47);
+    assert(kvspaceKeyToText(&key, KVSPACE_TEXT_LITERAL, text, sizeof text, &length) == KVSPACE_INVALID);
+    assert(!kvspaceKeyRealloc(store, &key, 1, 0, &found) && found != offset);
+    assert(!kvspaceKeyAnchorOf(store, &key, &anchor));
+    assert(!kvspaceKeyFromText("", 0, KVSPACE_TEXT_STRICT, &anchor, NULL, 0, &member));
+    assert(member.anchor == &anchor && !member.length);
+    assert(!kvspaceKeyResolveOffset(store, &member, &offset) && found == offset);
+    assert(!kvspaceKeyToText(&member, KVSPACE_TEXT_STRICT, text, sizeof text, &length) && !length && !text[0]);
+    assert(kvspaceKeyFromText("/", 1, KVSPACE_TEXT_STRICT, &anchor, suffix, sizeof suffix, &member) == KVSPACE_INVALID);
+    const char *relative = "a/b/c/d/e/f/g/h/@uint64:47";
+    assert(!kvspaceKeyFromText(relative, strlen(relative), KVSPACE_TEXT_STRICT, &anchor, suffix, sizeof suffix, &member));
+    assert(!kvspaceKeyRealloc(store, &member, 12, 3, &offset));
+    kvspace_segment_t segments[9];
+    kvspace_path_t path;
+    assert(!kvspaceKeyDecode(&member, segments, 9, &path) && path.count == 9 && path.anchor == &anchor);
+    assert(!kvspacePathResolveOffset(store, &path, &found) && found == offset);
+    assert(!kvspaceKeyFree(store, &member));
+    data[0] = 6;
+    assert(!kvspaceKeyRealloc(store, &key, 16, 0, &offset));
+    data[0] = 0x86;
+    assert(!kvspaceKeyFree(store, &key));
+    assert(!kvspaceKeyRealloc(store, &key, 1, 0, &found));
+    assert(!kvspaceKeyAnchorOf(store, &key, &current));
+    assert(current.node_offset == anchor.node_offset && current.epoch != anchor.epoch);
+    assert(kvspaceKeyResolveOffset(store, &member, &found) == KVSPACE_ANCHOR_INVALID && !found);
+    assert(kvspaceKeyRealloc(store, &member, 1, 0, &found) == KVSPACE_ANCHOR_INVALID && !found);
+    assert(kvspaceKeyFree(store, &member) == KVSPACE_ANCHOR_INVALID);
+    member = (kvspace_key_t){NULL, 0, &anchor};
+    assert(kvspaceKeyAnchorOf(store, &member, &current) == KVSPACE_ANCHOR_INVALID);
+    assert(!kvspaceKeyFree(store, &key));
+    data[0] = 6;
+    assert(!kvspaceKeyResolveOffset(store, &key, &found) && found == offset);
+    assert(!kvspaceKeyFree(store, &key));
+    assert(!kvspaceFree(store, name, NULL));
+}
+
 int main(void) {
     char path[] = "/tmp/kvspace-key-lookup-XXXXXX";
     char *dir = mkdtemp(path);
@@ -519,6 +646,8 @@ int main(void) {
         fprintf(stderr, "FAIL: connect %s\n", dsn);
         return 1;
     }
+    test_encoding();
+    test_binary_operations(h);
     test_name_tree(h);
     test_key_validity(h);
     test_suffix_validity(h);

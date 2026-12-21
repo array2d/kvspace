@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 typedef struct kvspace kvspace_t;
-#define KVSPACE_MAGIC "kvspace-name-tree"
+#define KVSPACE_MAGIC "kvspace-directory"
 #define KEY_REGION_SLAB_INITIAL (64UL * 1024 * 1024)
 #define KEY_REGION_RESERVE (1ULL << 36)
 #define VALUE_REGION_SIZE (1ULL << 39)

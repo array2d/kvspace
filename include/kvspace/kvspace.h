@@ -47,6 +47,25 @@ typedef struct {
     uint64_t data_capacity;
     uint64_t count, bytes, maximum, generation;
 } kvspace_listing_t;
+typedef struct {
+    const uint8_t *data;
+    uint64_t length;
+    const kvspace_anchor_t *anchor;
+} kvspace_key_t;
+typedef enum {
+    KVSPACE_TEXT_LITERAL, KVSPACE_TEXT_STRICT
+} kvspace_text_format_t;
+int kvspaceKeyEncode(const kvspace_path_t *path, uint8_t *data, uint64_t capacity, kvspace_key_t *key);
+int kvspaceKeyDecode(const kvspace_key_t *key, kvspace_segment_t *segments, uint64_t capacity, kvspace_path_t *path);
+int kvspaceKeyFromText(const char *text, uint64_t length, kvspace_text_format_t format,
+                       const kvspace_anchor_t *anchor, uint8_t *data, uint64_t capacity, kvspace_key_t *key);
+int kvspaceKeyToText(const kvspace_key_t *key, kvspace_text_format_t format,
+                     char *text, uint64_t capacity, uint64_t *length);
+int kvspaceKeyResolveOffset(void *handle, const kvspace_key_t *key, uint64_t *out_offset);
+int kvspaceKeyAnchorOf(void *handle, const kvspace_key_t *key, kvspace_anchor_t *out_anchor);
+int kvspaceKeyRealloc(void *handle, const kvspace_key_t *key, uint64_t body_length,
+                      uint64_t attribute_length, uint64_t *out_offset);
+int kvspaceKeyFree(void *handle, const kvspace_key_t *key);
 int kvspacePathResolveOffset(void *handle, const kvspace_path_t *path, uint64_t *out_offset);
 int kvspacePathAnchorOf(void *handle, const kvspace_path_t *path, kvspace_anchor_t *out_anchor);
 int kvspacePathRealloc(void *handle, const kvspace_path_t *path, uint64_t body_length,

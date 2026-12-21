@@ -1,12 +1,10 @@
 #include "kvspace_key.h"
 #include "kvspace_recovery.h"
 #include "kvspace_xvalue_internal.h"
-#include <kvspace/const.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <unistd.h>
 
-#define SEPARATOR KVSPACE_DIR_INDEX_SUF[0]
 #define UNBOUND UINT64_MAX
 enum { ROOT_NUMBER = 1, ROOT_OFFSET = ROOT_NUMBER * KEY_BLOCK_SIZE };
 typedef struct {
@@ -17,10 +15,9 @@ typedef struct {
         uint8_t scalar[16];
         uint32_t string;
     } name;
-    uint8_t type, power, anchored;
+    uint8_t type, power;
+    uint64_t directory_epoch;
 } key_node_t;
-static const uint8_t scalar_width[] = {0, 1, 1, 2, 4, 8, 1, 2, 4, 8, 1, 1, 2, 2, 4, 8, 16};
-_Static_assert(sizeof(scalar_width) == KVSPACE_FLOAT128_E15M112 + 1, "key type widths");
 _Static_assert(sizeof(key_node_t) == 96, "key node size");
 _Static_assert(KEY_REGION_RESERVE / KEY_BLOCK_SIZE <= UINT32_MAX, "key block numbers");
 
@@ -189,8 +186,12 @@ static void replace_binding(kvspace_t *store, key_node_t *node, unsigned directo
     node->binding[directory] = value;
     if (old != UNBOUND)
         release_value_allocation(store, old);
-    if ((old == UNBOUND) != (value == UNBOUND))
-        ++store->header->list_generation;
+    if ((old == UNBOUND) != (value == UNBOUND)) {
+        if (!++store->header->list_generation)
+            abort();
+        if (directory)
+            node->directory_epoch = value == UNBOUND ? 0 : store->header->list_generation;
+    }
     while (node->parent && before != visible(node)) {
         node = node_at(store, node->parent);
         bool removing = before;
@@ -226,7 +227,7 @@ static void unlink_member(kvspace_t *store, key_node_t *node) {
     key_block_release(store, &store->header->free_nodes, number);
 }
 static bool disposable(const key_node_t *node) {
-    return node->parent && !node->anchored && !node->first && !visible(node);
+    return node->parent && !node->first && !visible(node);
 }
 static void prune(kvspace_t *store, key_node_t *node) {
     while (disposable(node)) {
@@ -239,8 +240,8 @@ static void prune(kvspace_t *store, key_node_t *node) {
 typedef struct {
     kvspace_path_t path;
     kvspace_segment_t local[8];
-} text_path_t;
-static __attribute__((cold)) kvspace_segment_t *grow_segments(text_path_t *input, kvspace_segment_t *segments,
+} path_input_t;
+static __attribute__((cold)) kvspace_segment_t *grow_segments(path_input_t *input, kvspace_segment_t *segments,
                                                              size_t *capacity) {
     if (*capacity > SIZE_MAX / sizeof *segments / 2)
         return NULL;
@@ -251,7 +252,7 @@ static __attribute__((cold)) kvspace_segment_t *grow_segments(text_path_t *input
         memcpy(grown, segments, sizeof input->local);
     return grown;
 }
-static int split_text(text_path_t *input, const char *key, const kvspace_anchor_t *anchor) {
+static int split_text(path_input_t *input, const char *key, const kvspace_anchor_t *anchor) {
     kvspace_segment_t *segments = input->local;
     input->path = (kvspace_path_t){.segments = segments, .anchor = anchor};
     if (!key || (key[0] == SEPARATOR) == (anchor != NULL))
@@ -286,7 +287,7 @@ static int split_text(text_path_t *input, const char *key, const kvspace_anchor_
     input->path.count = count;
     return KVSPACE_OK;
 }
-static void release_text(text_path_t *input) {
+static void release_input(path_input_t *input) {
     if (input->path.segments != input->local)
         free((void *)input->path.segments);
 }
@@ -295,16 +296,10 @@ static int validate(const kvspace_path_t *path) {
         return KVSPACE_INVALID;
     for (uint64_t index = 0; index < path->count; ++index) {
         const kvspace_segment_t *part = path->segments + index;
-        if (!part->data || !part->length || part->directory > 1 ||
-            (!part->directory && index + 1 < path->count) || (unsigned)part->type >= sizeof scalar_width)
-            return KVSPACE_INVALID;
-        if (part->type == KVSPACE_STRING) {
-            if (part->length > KEY_REGION_RESERVE)
-                return KVSPACE_BACKEND;
-            if (memchr(part->data, 0, part->length) || memchr(part->data, SEPARATOR, part->length))
-                return KVSPACE_INVALID;
-        } else if (part->length != scalar_width[part->type] ||
-                   (part->type == KVSPACE_BOOL && *(const uint8_t *)part->data > 1))
+        int status = validate_segment(part);
+        if (status)
+            return status;
+        if (!part->directory && index + 1 < path->count)
             return KVSPACE_INVALID;
     }
     return KVSPACE_OK;
@@ -319,11 +314,9 @@ static int locate(kvspace_t *store, const kvspace_path_t *path, bool create, key
                    offset % KEY_BLOCK_SIZE || offset > store->header->used - sizeof(key_node_t)))
         return KVSPACE_ANCHOR_INVALID;
     key_node_t *node = node_at(store, offset / KEY_BLOCK_SIZE);
-    if (anchor && (!__atomic_load_n(&node->anchored, __ATOMIC_RELAXED) || node->depth != anchor->depth))
+    if (anchor && (!anchor->epoch || node->directory_epoch != anchor->epoch || node->depth != anchor->depth))
         return KVSPACE_ANCHOR_INVALID;
-    static const char reserved[] = ".kvspace-meta";
-    if (offset == ROOT_OFFSET && path->count && path->segments->type == KVSPACE_STRING &&
-        path->segments->length == sizeof reserved - 1 && !memcmp(path->segments->data, reserved, sizeof reserved - 1))
+    if (offset == ROOT_OFFSET && path->count && reserved_name(path->segments))
         return KVSPACE_INVALID;
     for (uint64_t index = 0; index < path->count; ++index) {
         key_node_t *next = member(store, node, path->segments + index, create, NULL);
@@ -547,11 +540,10 @@ static int resolve(kvspace_t *store, const kvspace_path_t *path, uint64_t *offse
         uint64_t binding = node->binding[directory_path(path)];
         if (binding == UNBOUND)
             status = KVSPACE_MISSING;
-        else if (anchor) {
-            __atomic_store_n(&node->anchored, 1, __ATOMIC_RELAXED);
-            *anchor = (kvspace_anchor_t){(uint64_t)location(store, node) * KEY_BLOCK_SIZE, store->header->list_generation,
+        else if (anchor)
+            *anchor = (kvspace_anchor_t){(uint64_t)location(store, node) * KEY_BLOCK_SIZE, node->directory_epoch,
                                          node->depth, KVSPACE_ANCHOR_FLAG_INDEX};
-        } else
+        else
             *offset = binding;
     }
     index_leave(store, false);
@@ -678,13 +670,70 @@ KVSPACE_PUBLIC int kvspacePathList(void *handle, const kvspace_path_t *path, kvs
     return status ? status : list_path(handle, path, listing, false);
 }
 
+static int split_key(path_input_t *input, const kvspace_key_t *key) {
+    uint64_t count;
+    uint64_t capacity = sizeof input->local / sizeof input->local[0];
+    kvspace_segment_t *segments = input->local;
+    int status = decode_segments(key, segments, capacity, &count);
+    if (status)
+        return status;
+    if (count > capacity) {
+        if (count > SIZE_MAX / sizeof *segments)
+            return KVSPACE_CAPACITY;
+        segments = malloc(count * sizeof *segments);
+        if (!segments)
+            return KVSPACE_BACKEND;
+        status = decode_segments(key, segments, count, &count);
+        if (status) {
+            free(segments);
+            return status;
+        }
+    }
+    input->path = (kvspace_path_t){segments, count, key->anchor};
+    return KVSPACE_OK;
+}
+static int key_lookup(void *handle, const kvspace_key_t *key, uint64_t *offset, kvspace_anchor_t *anchor) {
+    path_input_t input;
+    int status = split_key(&input, key);
+    if (status)
+        return status;
+    status = resolve(handle, &input.path, offset, anchor);
+    release_input(&input);
+    return status;
+}
+KVSPACE_PUBLIC int kvspaceKeyResolveOffset(void *handle, const kvspace_key_t *key, uint64_t *out_offset) {
+    *out_offset = 0;
+    return key_lookup(handle, key, out_offset, NULL);
+}
+KVSPACE_PUBLIC int kvspaceKeyAnchorOf(void *handle, const kvspace_key_t *key, kvspace_anchor_t *out_anchor) {
+    return key_lookup(handle, key, NULL, out_anchor);
+}
+static int key_modify(void *handle, const kvspace_key_t *key, enum modification operation,
+                      uint64_t body, uint64_t attributes, uint64_t *offset) {
+    path_input_t input;
+    int status = split_key(&input, key);
+    if (status)
+        return status;
+    status = modify(handle, &input.path, operation, body, attributes, offset);
+    release_input(&input);
+    return status;
+}
+KVSPACE_PUBLIC int kvspaceKeyRealloc(void *handle, const kvspace_key_t *key, uint64_t body,
+                                     uint64_t attributes, uint64_t *out_offset) {
+    *out_offset = 0;
+    return key_modify(handle, key, RESIZE, body, attributes, out_offset);
+}
+KVSPACE_PUBLIC int kvspaceKeyFree(void *handle, const kvspace_key_t *key) {
+    return key_modify(handle, key, RELEASE, 0, 0, NULL);
+}
+
 static int text_lookup(void *handle, const char *key, const kvspace_anchor_t *anchor,
                        uint64_t *offset, kvspace_anchor_t *directory) {
-    text_path_t input;
+    path_input_t input;
     int status = split_text(&input, key, anchor);
     if (!status)
         status = resolve(handle, &input.path, offset, directory);
-    release_text(&input);
+    release_input(&input);
     return status;
 }
 KVSPACE_PUBLIC int (kvspaceResolveOffset)(void *handle, const char *key, const kvspace_anchor_t *anchor,
@@ -697,11 +746,11 @@ KVSPACE_PUBLIC int kvspaceAnchorOf(void *handle, const char *directory_key, kvsp
 }
 static int text_modify(void *handle, const char *key, const kvspace_anchor_t *anchor,
                        enum modification operation, uint64_t body, uint64_t attributes, uint64_t *offset) {
-    text_path_t input;
+    path_input_t input;
     int status = split_text(&input, key, anchor);
     if (!status)
         status = modify(handle, &input.path, operation, body, attributes, offset);
-    release_text(&input);
+    release_input(&input);
     return status;
 }
 KVSPACE_PUBLIC int kvspaceRealloc(void *handle, const char *key, const kvspace_anchor_t *anchor,
@@ -720,15 +769,15 @@ KVSPACE_PUBLIC int kvspaceDeltree(void *handle, const char *key) {
     return text_modify(handle, key, NULL, DELETE_TREE, 0, 0, NULL);
 }
 static int text_copy(void *handle, const char *source, const char *target, bool tree) {
-    text_path_t from, to;
+    path_input_t from, to;
     int status = split_text(&from, source, NULL);
     if (!status) {
         status = split_text(&to, target, NULL);
         if (!status)
             status = copy_paths(handle, &from.path, &to.path, tree);
-        release_text(&to);
+        release_input(&to);
     }
-    release_text(&from);
+    release_input(&from);
     return status;
 }
 KVSPACE_PUBLIC int kvspaceCp(void *handle, const char *source, const char *target) {
@@ -738,11 +787,11 @@ KVSPACE_PUBLIC int kvspaceCpdir(void *handle, const char *source, const char *ta
     return text_copy(handle, source, target, true);
 }
 static int text_list(void *handle, const char *key, kvspace_listing_t *listing) {
-    text_path_t input;
+    path_input_t input;
     int status = split_text(&input, key, NULL);
     if (!status)
         status = list_path(handle, &input.path, listing, true);
-    release_text(&input);
+    release_input(&input);
     return status;
 }
 KVSPACE_PUBLIC int kvspaceListlen(void *handle, const char *key, int64_t *count, uint64_t *maximum) {
