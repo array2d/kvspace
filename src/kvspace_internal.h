@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 typedef struct kvspace kvspace_t;
-#define KVSPACE_MAGIC "kvspace-typed"
+#define KVSPACE_MAGIC "kvspace-names"
 #define KEY_REGION_SLAB_INITIAL (64UL * 1024 * 1024)
 #define KEY_REGION_RESERVE (1ULL << 36)
 #define VALUE_REGION_SIZE (1ULL << 39)
@@ -28,7 +28,9 @@ typedef struct {
 typedef struct {
     char magic[sizeof(KVSPACE_MAGIC)];
     uint64_t key_region_size, allocator_head_size, value_region_size;
-    uint64_t used, free_blocks[2][37];
+    uint64_t used;
+    uint32_t free_nodes, free_names[37], free_tables[32];
+    uint32_t sorted_names, name_count, name_power;
     uint32_t write_lock;
     uint64_t list_generation;
     uint32_t claim_sequence, slot_limit;

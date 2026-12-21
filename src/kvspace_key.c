@@ -8,40 +8,50 @@
 
 #define SEPARATOR KVSPACE_DIR_INDEX_SUF[0]
 #define UNBOUND UINT64_MAX
-enum { INDEX_BLOCK, NAME_BLOCK, ROOT_OFFSET = 128 };
+enum { BLOCK_SIZE = 32, ROOT_NUMBER = 1, ROOT_OFFSET = ROOT_NUMBER * BLOCK_SIZE };
 typedef struct {
-    uint64_t parent, previous, next, first, children, live_children;
-    uint64_t buckets, collision, hash, binding[2], length;
-    union { uint8_t bytes[16]; uint64_t offset; } name;
-    uint64_t depth;
-    uint32_t type;
-    uint8_t power, anchored;
+    _Alignas(BLOCK_SIZE) uint32_t parent;
+    uint32_t previous, next, first, collision, buckets, children, live_children;
+    uint64_t hash, binding[2], depth;
+    union {
+        uint8_t scalar[16];
+        uint32_t string;
+    } name;
+    uint8_t type, power, anchored;
 } key_node_t;
-_Static_assert(sizeof(key_node_t) == 128, "key node size");
+typedef struct {
+    uint64_t length;
+    uint32_t references;
+    uint8_t bytes[];
+} shared_name_t;
+static const uint8_t scalar_width[] = {0, 1, 1, 2, 4, 8, 1, 2, 4, 8, 1, 1, 2, 2, 4, 8, 16};
+_Static_assert(sizeof(scalar_width) == KVSPACE_FLOAT128_E15M112 + 1, "key type widths");
+_Static_assert(sizeof(key_node_t) == 96, "key node size");
+_Static_assert(offsetof(shared_name_t, bytes) == 12, "shared name header");
+_Static_assert(KEY_REGION_RESERVE / BLOCK_SIZE <= UINT32_MAX, "key block numbers");
 
-static key_node_t *node_at(kvspace_t *store, uint64_t offset) {
-    return (key_node_t *)(store->keys + offset);
+static void *block_at(kvspace_t *store, uint32_t number) {
+    return store->keys + (uint64_t)number * BLOCK_SIZE;
 }
-static uint64_t location(kvspace_t *store, const key_node_t *node) {
-    return (const uint8_t *)node - store->keys;
+static key_node_t *node_at(kvspace_t *store, uint32_t number) {
+    return block_at(store, number);
+}
+static uint32_t location(kvspace_t *store, const void *block) {
+    return ((const uint8_t *)block - store->keys) / BLOCK_SIZE;
 }
 void initialize_index(kvspace_t *store) {
     store->header->used = ROOT_OFFSET + sizeof(key_node_t);
-    *node_at(store, ROOT_OFFSET) = (key_node_t){.depth = 1, .binding = {UNBOUND, UNBOUND}};
+    *node_at(store, ROOT_NUMBER) = (key_node_t){.depth = 1, .binding = {UNBOUND, UNBOUND}};
 }
-static unsigned size_power(uint64_t bytes) {
-    return 64 - __builtin_clzll(bytes - 1);
-}
-static uint64_t allocate_block(kvspace_t *store, unsigned area, unsigned power) {
-    kvspace_header_t *header = store->header;
-    uint64_t *head = &header->free_blocks[area][power];
-    uint64_t position = *head;
-    if (position) {
-        memcpy(head, store->keys + position, sizeof *head);
-        return position;
+static uint32_t allocate_block(kvspace_t *store, uint32_t *head, uint64_t bytes) {
+    uint32_t number = *head;
+    if (number) {
+        memcpy(head, block_at(store, number), sizeof *head);
+        return number;
     }
-    position = header->used;
-    uint64_t end = position + (UINT64_C(1) << power);
+    kvspace_header_t *header = store->header;
+    uint64_t position = header->used;
+    uint64_t end = position + bytes;
     uint64_t limit = KEY_REGION_RESERVE - KEY_REGION_OFFSET;
     if (end > limit)
         return 0;
@@ -55,15 +65,107 @@ static uint64_t allocate_block(kvspace_t *store, unsigned area, unsigned power) 
         __atomic_store_n(&header->key_region_size, size, __ATOMIC_RELEASE);
     }
     header->used = end;
-    return position;
+    return position / BLOCK_SIZE;
 }
-static void return_block(kvspace_t *store, unsigned area, unsigned power, uint64_t position) {
-    uint64_t *head = &store->header->free_blocks[area][power];
-    memcpy(store->keys + position, head, sizeof *head);
-    *head = position;
+static void return_block(kvspace_t *store, uint32_t *head, uint32_t number) {
+    memcpy(block_at(store, number), head, sizeof *head);
+    *head = number;
+}
+static uint32_t allocate_table(kvspace_t *store, unsigned power) {
+    uint64_t bytes = sizeof(uint32_t) << power;
+    uint32_t table = allocate_block(store, &store->header->free_tables[power], bytes);
+    if (table)
+        memset(block_at(store, table), 0, bytes);
+    return table;
+}
+static uint32_t *bucket(kvspace_t *store, uint32_t table, unsigned power, uint64_t hash) {
+    uint32_t *entries = block_at(store, table);
+    return entries + (hash & ((UINT64_C(1) << power) - 1));
+}
+static unsigned name_class(uint64_t length) {
+    if (length <= BLOCK_SIZE - offsetof(shared_name_t, bytes))
+        return 0;
+    uint64_t extra = length + offsetof(shared_name_t, bytes) - BLOCK_SIZE;
+    return extra <= BLOCK_SIZE ? 5 : 64 - __builtin_clzll(extra - 1);
+}
+static uint32_t find_name(kvspace_t *store, const void *bytes, uint64_t length, uint32_t *position) {
+    const uint32_t *names = block_at(store, store->header->sorted_names);
+    uint32_t first = 0, end = store->header->name_count;
+    while (first < end) {
+        uint32_t middle = first + (end - first) / 2;
+        const shared_name_t *name = block_at(store, names[middle]);
+        int order = name->length == length ? memcmp(name->bytes, bytes, length)
+                                            : name->length < length ? -1 : 1;
+        if (!order) {
+            *position = middle;
+            return names[middle];
+        }
+        if (order < 0)
+            first = middle + 1;
+        else
+            end = middle;
+    }
+    *position = first;
+    return 0;
+}
+static uint32_t retain_name(kvspace_t *store, const kvspace_segment_t *segment, uint32_t number) {
+    kvspace_header_t *header = store->header;
+    uint32_t position;
+    if (!number)
+        number = find_name(store, segment->data, segment->length, &position);
+    if (number) {
+        shared_name_t *name = block_at(store, number);
+        ++name->references;
+        return number;
+    }
+    if (!header->sorted_names || header->name_count == (UINT32_C(1) << header->name_power)) {
+        unsigned power = header->name_power ? header->name_power + 1 : 4;
+        uint32_t table = allocate_table(store, power);
+        if (!table)
+            return 0;
+        if (header->sorted_names) {
+            memcpy(block_at(store, table), block_at(store, header->sorted_names),
+                   header->name_count * sizeof(uint32_t));
+            return_block(store, &header->free_tables[header->name_power], header->sorted_names);
+        }
+        header->sorted_names = table;
+        header->name_power = power;
+    }
+    unsigned power = name_class(segment->length);
+    uint64_t bytes = BLOCK_SIZE + (power ? UINT64_C(1) << power : 0);
+    number = allocate_block(store, &header->free_names[power], bytes);
+    if (!number)
+        return 0;
+    shared_name_t *name = block_at(store, number);
+    name->length = segment->length;
+    name->references = 1;
+    memcpy(name->bytes, segment->data, segment->length);
+    uint32_t *names = block_at(store, header->sorted_names);
+    memmove(names + position + 1, names + position, (header->name_count - position) * sizeof *names);
+    names[position] = number;
+    ++header->name_count;
+    return number;
+}
+static void release_name(kvspace_t *store, uint32_t number) {
+    shared_name_t *name = block_at(store, number);
+    if (--name->references)
+        return;
+    kvspace_header_t *header = store->header;
+    uint32_t *names = block_at(store, header->sorted_names);
+    uint32_t position;
+    find_name(store, name->bytes, name->length, &position);
+    --header->name_count;
+    memmove(names + position, names + position + 1, (header->name_count - position) * sizeof *names);
+    return_block(store, &header->free_names[name_class(name->length)], number);
+}
+static uint64_t name_length(const key_node_t *parent, const key_node_t *node) {
+    return node->type == KVSPACE_STRING ? node->depth - parent->depth - 1 : scalar_width[node->type];
 }
 static const void *name_bytes(kvspace_t *store, const key_node_t *node) {
-    return node->length <= sizeof node->name.bytes ? node->name.bytes : store->keys + node->name.offset;
+    if (node->type != KVSPACE_STRING)
+        return node->name.scalar;
+    const shared_name_t *name = block_at(store, node->name.string);
+    return name->bytes;
 }
 static uint64_t member_hash(const kvspace_segment_t *segment) {
     const uint8_t *bytes = segment->data;
@@ -81,39 +183,53 @@ static uint64_t member_hash(const kvspace_segment_t *segment) {
     if (length)
         memcpy(&last, bytes, length);
     hash = (hash ^ last) * multiplier;
+    hash = (hash ^ (hash >> 32)) * multiplier;
     return hash ^ (hash >> 32);
 }
-static uint64_t *bucket(kvspace_t *store, key_node_t *parent, uint64_t hash) {
-    uint64_t *table = (uint64_t *)(store->keys + parent->buckets);
-    return table + (hash & ((UINT64_C(1) << parent->power) - 1));
+#ifdef RECOVERY_TEST_HOOKS
+uint32_t kvspaceTestNameReferences(void *handle, const char *text) {
+    kvspace_t *store = handle;
+    uint32_t position;
+    if (index_enter(store, false))
+        return UINT32_MAX;
+    uint32_t number = find_name(store, text, strlen(text), &position);
+    shared_name_t *name = block_at(store, number);
+    uint32_t references = number ? name->references : 0;
+    index_leave(store, false);
+    return references;
 }
+#endif
 static void index_child(kvspace_t *store, key_node_t *parent, key_node_t *child) {
-    uint64_t *head = bucket(store, parent, child->hash);
+    uint32_t *head = bucket(store, parent->buckets, parent->power, child->hash);
     child->collision = *head;
     *head = location(store, child);
 }
 static int grow_table(kvspace_t *store, key_node_t *parent) {
     unsigned power = parent->power ? parent->power + 1 : 4;
-    uint64_t table = allocate_block(store, INDEX_BLOCK, power + 3);
+    uint32_t table = allocate_table(store, power);
     if (!table)
         return KVSPACE_BACKEND;
-    memset(store->keys + table, 0, sizeof(uint64_t) << power);
     if (parent->buckets)
-        return_block(store, INDEX_BLOCK, parent->power + 3, parent->buckets);
+        return_block(store, &store->header->free_tables[parent->power], parent->buckets);
     parent->buckets = table;
     parent->power = power;
-    for (uint64_t number = parent->first; number; number = node_at(store, number)->next)
+    for (uint32_t number = parent->first; number; number = node_at(store, number)->next)
         index_child(store, parent, node_at(store, number));
     return KVSPACE_OK;
 }
-static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_segment_t *segment, bool create) {
-    uint64_t hash = member_hash(segment);
-    uint64_t number = parent->buckets ? *bucket(store, parent, hash) : parent->first;
+static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_segment_t *segment,
+                          bool create, const key_node_t *source) {
+    uint32_t shared = source && source->type == KVSPACE_STRING ? source->name.string : 0;
+    uint64_t hash = source ? source->hash : (parent->buckets || create ? member_hash(segment) : 0);
+    uint32_t number = parent->buckets ? *bucket(store, parent->buckets, parent->power, hash) : parent->first;
     while (number) {
         key_node_t *child = node_at(store, number);
-        if (child->hash == hash && child->type == segment->type && child->length == segment->length &&
-            !memcmp(name_bytes(store, child), segment->data, segment->length))
-            return child;
+        if ((!parent->buckets || child->hash == hash) && child->type == segment->type) {
+            if (shared ? child->name.string == shared :
+                name_length(parent, child) == segment->length &&
+                !memcmp(name_bytes(store, child), segment->data, segment->length))
+                return child;
+        }
         number = parent->buckets ? child->collision : child->next;
     }
     if (!create)
@@ -121,23 +237,21 @@ static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_se
     uint64_t capacity = parent->power ? UINT64_C(1) << parent->power : 6;
     if (parent->children == capacity && grow_table(store, parent))
         return NULL;
-    number = allocate_block(store, INDEX_BLOCK, size_power(sizeof(key_node_t)));
+    number = allocate_block(store, &store->header->free_nodes, sizeof(key_node_t));
     if (!number)
         return NULL;
     key_node_t *child = node_at(store, number);
     *child = (key_node_t){.parent = location(store, parent), .hash = hash,
-                          .binding = {UNBOUND, UNBOUND}, .type = segment->type, .length = segment->length,
+                          .binding = {UNBOUND, UNBOUND}, .type = segment->type,
                           .depth = parent->depth + segment->length + 1};
-    uint8_t *destination = child->name.bytes;
-    if (segment->length > sizeof child->name.bytes) {
-        child->name.offset = allocate_block(store, NAME_BLOCK, size_power(segment->length));
-        if (!child->name.offset) {
-            return_block(store, INDEX_BLOCK, size_power(sizeof *child), number);
+    if (child->type == KVSPACE_STRING) {
+        child->name.string = retain_name(store, segment, shared);
+        if (!child->name.string) {
+            return_block(store, &store->header->free_nodes, number);
             return NULL;
         }
-        destination = store->keys + child->name.offset;
-    }
-    memcpy(destination, segment->data, segment->length);
+    } else
+        memcpy(child->name.scalar, segment->data, segment->length);
     if (parent->buckets)
         index_child(store, parent, child);
     if (parent->first) {
@@ -153,6 +267,11 @@ static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_se
 }
 static bool visible(const key_node_t *node) {
     return node->live_children || node->binding[0] != UNBOUND || node->binding[1] != UNBOUND;
+}
+static uint32_t next_visible(kvspace_t *store, uint32_t number) {
+    while (number && !visible(node_at(store, number)))
+        number = node_at(store, number)->next;
+    return number;
 }
 static void replace_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value) {
     uint64_t old = node->binding[directory];
@@ -174,14 +293,14 @@ static void replace_binding(kvspace_t *store, key_node_t *node, unsigned directo
 }
 static void unlink_member(kvspace_t *store, key_node_t *node) {
     key_node_t *parent = node_at(store, node->parent);
-    uint64_t number = location(store, node);
+    uint32_t number = location(store, node);
     if (parent->buckets) {
-        uint64_t *link = bucket(store, parent, node->hash);
+        uint32_t *link = bucket(store, parent->buckets, parent->power, node->hash);
         while (*link != number)
             link = &node_at(store, *link)->collision;
         *link = node->collision;
         if (parent->children <= 5) {
-            return_block(store, INDEX_BLOCK, parent->power + 3, parent->buckets);
+            return_block(store, &store->header->free_tables[parent->power], parent->buckets);
             parent->power = parent->buckets = 0;
         }
     }
@@ -192,9 +311,9 @@ static void unlink_member(kvspace_t *store, key_node_t *node) {
     if (parent->first)
         node_at(store, node->next ? node->next : parent->first)->previous = node->previous;
     --parent->children;
-    if (node->length > sizeof node->name.bytes)
-        return_block(store, NAME_BLOCK, size_power(node->length), node->name.offset);
-    return_block(store, INDEX_BLOCK, size_power(sizeof *node), number);
+    if (node->type == KVSPACE_STRING)
+        release_name(store, node->name.string);
+    return_block(store, &store->header->free_nodes, number);
 }
 static bool disposable(const key_node_t *node) {
     return node->parent && !node->anchored && !node->first && !visible(node);
@@ -254,20 +373,19 @@ static void release_text(text_path_t *input) {
         free((void *)input->path.segments);
 }
 static int validate(const kvspace_path_t *path) {
-    static const uint8_t widths[] = {0, 1, 1, 2, 4, 8, 1, 2, 4, 8, 1, 1, 2, 2, 4, 8, 16};
     if (!path || (path->count && !path->segments) || path->count > SIZE_MAX / sizeof(kvspace_segment_t))
         return KVSPACE_INVALID;
     for (uint64_t index = 0; index < path->count; ++index) {
         const kvspace_segment_t *part = path->segments + index;
         if (!part->data || !part->length || part->directory > 1 ||
-            (!part->directory && index + 1 < path->count) || (unsigned)part->type >= sizeof widths)
+            (!part->directory && index + 1 < path->count) || (unsigned)part->type >= sizeof scalar_width)
             return KVSPACE_INVALID;
         if (part->type == KVSPACE_STRING) {
             if (part->length > KEY_REGION_RESERVE)
                 return KVSPACE_BACKEND;
             if (memchr(part->data, 0, part->length) || memchr(part->data, SEPARATOR, part->length))
                 return KVSPACE_INVALID;
-        } else if (part->length != widths[part->type] ||
+        } else if (part->length != scalar_width[part->type] ||
                    (part->type == KVSPACE_BOOL && *(const uint8_t *)part->data > 1))
             return KVSPACE_INVALID;
     }
@@ -280,9 +398,9 @@ static int locate(kvspace_t *store, const kvspace_path_t *path, bool create, key
     const kvspace_anchor_t *anchor = path->anchor;
     uint64_t offset = anchor ? anchor->node_offset : ROOT_OFFSET;
     if (anchor && (anchor->flags != KVSPACE_ANCHOR_FLAG_INDEX || offset < ROOT_OFFSET ||
-                   offset % 32 || offset > store->header->used - sizeof(key_node_t)))
+                   offset % BLOCK_SIZE || offset > store->header->used - sizeof(key_node_t)))
         return KVSPACE_ANCHOR_INVALID;
-    key_node_t *node = node_at(store, offset);
+    key_node_t *node = node_at(store, offset / BLOCK_SIZE);
     if (anchor && (!__atomic_load_n(&node->anchored, __ATOMIC_RELAXED) || node->depth != anchor->depth))
         return KVSPACE_ANCHOR_INVALID;
     static const char reserved[] = ".kvspace-meta";
@@ -290,7 +408,7 @@ static int locate(kvspace_t *store, const kvspace_path_t *path, bool create, key
         path->segments->length == sizeof reserved - 1 && !memcmp(path->segments->data, reserved, sizeof reserved - 1))
         return KVSPACE_INVALID;
     for (uint64_t index = 0; index < path->count; ++index) {
-        key_node_t *next = member(store, node, path->segments + index, create);
+        key_node_t *next = member(store, node, path->segments + index, create, NULL);
         if (!next) {
             if (!create) {
                 *result = node;
@@ -306,8 +424,6 @@ static int locate(kvspace_t *store, const kvspace_path_t *path, bool create, key
 }
 static int resize_value(kvspace_t *store, key_node_t *node, bool directory, uint64_t body,
                         uint64_t attributes, uint64_t *result) {
-    if (attributes > UINT16_MAX || body > INT32_MAX - KVSPACE_XVALUE_HEAD_LEN - attributes)
-        return KVSPACE_INVALID;
     size_t bytes = KVSPACE_XVALUE_HEAD_LEN + body + attributes;
     void *allocator = store->region_header.base;
     uint64_t offset = node->binding[directory];
@@ -339,7 +455,7 @@ static void sweep(kvspace_t *store, key_node_t *base, bool remove, bool reclaim)
         while (node->first)
             node = node_at(store, node->first);
         for (;;) {
-            uint64_t parent = node->parent, next = node->next;
+            uint32_t parent = node->parent, next = node->next;
             if (remove) {
                 for (unsigned kind = 0; kind < 2; ++kind)
                     if (node->binding[kind] != UNBOUND)
@@ -401,19 +517,23 @@ static int copy_tree(kvspace_t *store, key_node_t *source, key_node_t *target) {
                 goto finish;
             copies[count++] = (pending_copy_t){destination, kind, offset};
         }
-        uint64_t next = current->first;
+        uint32_t next = next_visible(store, current->first);
         while (!next) {
             if (current == source) {
                 status = KVSPACE_OK;
                 goto finish;
             }
-            next = current->next;
+            next = next_visible(store, current->next);
             current = node_at(store, current->parent);
             destination = node_at(store, destination->parent);
         }
         current = node_at(store, next);
-        kvspace_segment_t part = {name_bytes(store, current), current->length, current->type, 1};
-        destination = member(store, destination, &part, true);
+        kvspace_segment_t part = {
+            .data = current->type == KVSPACE_STRING ? NULL : current->name.scalar,
+            .length = name_length(node_at(store, current->parent), current),
+            .type = current->type,
+        };
+        destination = member(store, destination, &part, true, current);
         if (!destination)
             goto finish;
     }
@@ -436,14 +556,14 @@ static int list_members(kvspace_t *store, key_node_t *parent, kvspace_listing_t 
     if (!parent->live_children && parent->binding[1] == UNBOUND)
         return KVSPACE_MISSING;
     uint64_t count = 0, bytes = 0, maximum = 0;
-    for (uint64_t number = parent->first; number;) {
+    for (uint32_t number = parent->first; number;) {
         key_node_t *child = node_at(store, number);
         if (text && child->type != KVSPACE_STRING && visible(child))
             return KVSPACE_INVALID;
         for (unsigned kind = 0; kind < 2; ++kind) {
             if (child->binding[kind] == UNBOUND && !(kind && child->live_children))
                 continue;
-            uint64_t length = child->length + (text && kind);
+            uint64_t length = name_length(parent, child) + (text && kind);
             if (length > maximum)
                 maximum = length;
             bytes += length + text;
@@ -462,15 +582,16 @@ static int list_members(kvspace_t *store, key_node_t *parent, kvspace_listing_t 
         return KVSPACE_CAPACITY;
     uint8_t *destination = listing->data;
     kvspace_segment_t *output = listing->members;
-    for (uint64_t number = parent->first; number;) {
+    for (uint32_t number = parent->first; number;) {
         key_node_t *child = node_at(store, number);
         for (unsigned kind = 0; kind < 2; ++kind) {
             if (child->binding[kind] == UNBOUND && !(kind && child->live_children))
                 continue;
+            uint64_t length = name_length(parent, child);
             if (!text)
-                *output++ = (kvspace_segment_t){destination, child->length, child->type, kind};
-            memcpy(destination, name_bytes(store, child), child->length);
-            destination += child->length;
+                *output++ = (kvspace_segment_t){destination, length, child->type, kind};
+            memcpy(destination, name_bytes(store, child), length);
+            destination += length;
             if (text) {
                 if (kind)
                     *destination++ = SEPARATOR;
@@ -510,7 +631,7 @@ static int resolve(kvspace_t *store, const kvspace_path_t *path, uint64_t *offse
             status = KVSPACE_MISSING;
         else if (anchor) {
             __atomic_store_n(&node->anchored, 1, __ATOMIC_RELAXED);
-            *anchor = (kvspace_anchor_t){location(store, node), store->header->list_generation,
+            *anchor = (kvspace_anchor_t){(uint64_t)location(store, node) * BLOCK_SIZE, store->header->list_generation,
                                          node->depth, KVSPACE_ANCHOR_FLAG_INDEX};
         } else
             *offset = binding;
@@ -521,6 +642,8 @@ static int resolve(kvspace_t *store, const kvspace_path_t *path, uint64_t *offse
 enum modification { RESIZE, CREATE_DIRECTORY, RELEASE, DELETE_TREE };
 static int modify(kvspace_t *store, const kvspace_path_t *path, enum modification operation,
                   uint64_t body, uint64_t attributes, uint64_t *offset) {
+    if (attributes > UINT16_MAX || body > INT32_MAX - KVSPACE_XVALUE_HEAD_LEN - attributes)
+        return KVSPACE_INVALID;
     bool directory = directory_path(path);
     if (operation == CREATE_DIRECTORY && !directory)
         return KVSPACE_INVALID;

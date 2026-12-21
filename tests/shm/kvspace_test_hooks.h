@@ -6,6 +6,7 @@
 #include <stdint.h>
 typedef struct kvspace kvspace_t;
 #ifdef RECOVERY_TEST_HOOKS
+uint32_t kvspaceTestNameReferences(void *handle, const char *text);
 void kvspaceTestSetDataSize(size_t data_size);
 #endif
 #endif

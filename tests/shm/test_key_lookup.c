@@ -250,6 +250,7 @@ static void test_lookup_matches_writes(void *h) {
           "只是别的 key 的前缀、自身无值的路径必须 MISSING");
 }
 static void test_typed_paths(void *store, const char *address) {
+    uint32_t previous_references = kvspaceTestNameReferences(store, "1");
     uint8_t payload[16] = {0};
     kvspace_segment_t parts[] = {
         {"vthread", 7, KVSPACE_STRING, 1},
@@ -287,6 +288,7 @@ static void test_typed_paths(void *store, const char *address) {
             ++count;
         }
     }
+    assert(kvspaceTestNameReferences(store, "1") == previous_references + 1);
     uint32_t floating[] = {0x3f800000, 0x7f800000, 0xff800000, 0x7fc00001, 0x7fc00002};
     for (unsigned index = 0; index < sizeof floating / sizeof *floating; ++index) {
         parts[1] = (kvspace_segment_t){floating + index, 4, KVSPACE_FLOAT32_E8M23, 0};
@@ -346,6 +348,7 @@ static void test_typed_paths(void *store, const char *address) {
     assert(!kvspacePathDeleteTree(store, &parent));
     assert(!kvspacePathDeleteTree(store, &destination));
     assert(!kvspaceDeltree(store, "/copy"));
+    assert(kvspaceTestNameReferences(store, "1") == previous_references);
     kvspaceClose(other);
     uint8_t invalid = 2;
     parts[1] = (kvspace_segment_t){&invalid, 1, KVSPACE_BOOL, 0};
@@ -356,6 +359,49 @@ static void test_typed_paths(void *store, const char *address) {
     assert(kvspacePathResolveOffset(store, &relative, &offset) == KVSPACE_INVALID);
     parts[0].directory = 0;
     assert(kvspacePathResolveOffset(store, &absolute, &offset) == KVSPACE_INVALID);
+}
+static void test_shared_names(void *store, const char *address) {
+    const char *member = "shared-member-name-longer-than-sixteen-bytes";
+    char key[160];
+    uint64_t first, second, offset;
+    assert(!kvspaceRealloc(store, "/left/dup", NULL, 1, 0, &first));
+    assert(!kvspaceMkindex(store, "/left/dup/"));
+    assert(kvspaceTestNameReferences(store, "dup") == 1);
+    assert(!kvspaceRealloc(store, "/right/dup", NULL, 1, 0, &second) && second != first);
+    assert(kvspaceTestNameReferences(store, "dup") == 2);
+    kvspace_anchor_t left;
+    assert(!kvspaceAnchorOf(store, "/left/dup/", &left));
+    assert(!kvspaceRealloc(store, member, &left, 8, 0, &offset));
+    assert(!kvspaceRealloc(store, member, &left, 80, 0, &offset));
+    assert(kvspaceTestNameReferences(store, member) == 1);
+    assert(!kvspaceCpdir(store, "/left/", "/replica/"));
+    assert(kvspaceTestNameReferences(store, member) == 2);
+    assert(!kvspaceCpdir(store, "/left/", "/replica/"));
+    assert(kvspaceTestNameReferences(store, member) == 2);
+    assert(kvspaceTestNameReferences(store, "dup") == 3);
+    for (unsigned index = 0; index < 512; ++index) {
+        snprintf(key, sizeof key, "/many/%u/%s", index, member);
+        assert(!kvspaceRealloc(store, key, NULL, 8, 0, &offset));
+    }
+    assert(kvspaceTestNameReferences(store, member) == 514);
+    void *other = kvspaceConnect(address);
+    assert(other && kvspaceTestNameReferences(other, member) == 514);
+    assert(!kvspaceDeltree(other, "/many/"));
+    assert(!kvspaceDeltree(other, "/left/"));
+    assert(kvspaceTestNameReferences(store, member) == 1);
+    assert(kvspaceTestNameReferences(store, "dup") == 3);
+    snprintf(key, sizeof key, "/replica/dup/%s", member);
+    assert(!kvspaceResolveOffset(other, key, NULL, &offset));
+    assert(!kvspaceDeltree(other, "/replica/"));
+    assert(kvspaceTestNameReferences(store, member) == 0);
+    assert(!kvspaceResolveOffset(other, "/right/dup", NULL, &offset) && offset == second);
+    assert(!kvspaceFree(other, "/right/dup", NULL));
+    assert(kvspaceTestNameReferences(store, "dup") == 1);
+    assert(!kvspaceRealloc(other, member, &left, 8, 0, &offset));
+    assert(kvspaceTestNameReferences(store, member) == 1);
+    assert(!kvspaceFree(store, member, &left));
+    assert(kvspaceTestNameReferences(other, member) == 0);
+    kvspaceClose(other);
 }
 static void test_long_paths(void *store) {
     size_t length = 1u << 20;
@@ -379,6 +425,9 @@ static void test_long_paths(void *store) {
     assert(!memcmp(name, key + 6, length + 1) && name[length + 1] == 0);
     free(name);
     assert(!kvspaceCpdir(store, "/long", "/twin"));
+    key[length + 6] = 0;
+    assert(kvspaceTestNameReferences(store, key + 6) == 2);
+    key[length + 6] = '/';
     memcpy(key, "/twin/", 6);
     assert(!kvspaceResolveOffset(store, key, NULL, &offset));
     assert(!kvspaceFree(store, key, NULL));
@@ -390,12 +439,15 @@ static void test_long_paths(void *store) {
         memcpy(key + 6 + 2 * index, "n/", 2);
     strcpy(key + 6 + 2 * 65536, "leaf");
     assert(!kvspaceRealloc(store, key, NULL, 8, 0, &offset));
+    assert(kvspaceTestNameReferences(store, "n") == 65536);
     assert(!kvspaceResolveOffset(store, key, NULL, &found) && found == offset);
     assert(!kvspaceCpdir(store, "/deep/", "/twin/"));
+    assert(kvspaceTestNameReferences(store, "n") == 131072);
     memcpy(key, "/twin/", 6);
     assert(!kvspaceResolveOffset(store, key, NULL, &found) && found != offset);
     assert(!kvspaceFree(store, key, NULL));
     assert(!kvspaceDeltree(store, "/deep/"));
+    assert(!kvspaceTestNameReferences(store, "n"));
     assert(kvspaceCpdir(store, "/missing/child", "/") == KVSPACE_INVALID);
     free(key);
 }
@@ -417,6 +469,7 @@ int main(void) {
     test_suffix_validity(h);
     test_lookup_matches_writes(h);
     test_typed_paths(h, dsn);
+    test_shared_names(h, dsn);
     test_long_paths(h);
     kvspaceClose(h);
     char cmd[600];

@@ -90,6 +90,8 @@ static void test_copy_failure(void *store) {
     assert(!kvspaceRealloc(store, "/big/first", NULL, 8, 0, &offset));
     assert(!kvspaceRealloc(store, "/big/value", NULL, 1300000, 0, &offset));
     assert(kvspaceCpdir(store, "/big", "/safe") == KVSPACE_BACKEND);
+    assert(kvspaceTestNameReferences(store, "first") == 1);
+    assert(kvspaceTestNameReferences(store, "value") == 1);
     assert(!kvspaceResolveOffset(store, "/safe/keep", NULL, &offset) && offset == keep);
     assert(kvspaceResolveOffset(store, "/safe/first", NULL, &offset) == KVSPACE_MISSING);
     assert(kvspaceResolveOffset(store, "/safe/value", NULL, &offset) == KVSPACE_MISSING);
@@ -126,7 +128,16 @@ static void test_name_exhaustion(const char *address) {
         assert(kvspaceResolveOffset(store, key, NULL, &offset) == KVSPACE_MISSING);
         assert(!kvspaceRealloc(store, "/short", NULL, 8, 0, &offset));
         key[1] = 'A';
+        assert(!kvspaceMkindex(store, "/duplicate/"));
+        kvspace_anchor_t duplicate;
+        assert(!kvspaceAnchorOf(store, "/duplicate/", &duplicate));
+        assert(!kvspaceRealloc(store, key + 1, &duplicate, 1, 0, &offset));
+        assert(kvspaceTestNameReferences(store, key + 1) == 2);
         assert(!kvspaceFree(store, key, NULL));
+        assert(kvspaceTestNameReferences(store, key + 1) == 1);
+        assert(!kvspaceResolveOffset(store, key + 1, &duplicate, &offset));
+        assert(!kvspaceFree(store, key + 1, &duplicate));
+        assert(!kvspaceTestNameReferences(store, key + 1));
         key[1] = 'A' + number;
         assert(!kvspaceRealloc(store, key, NULL, 1, 0, &offset));
         assert(!kvspaceResolveOffset(store, key, NULL, &offset));
@@ -194,12 +205,15 @@ int main(void) {
     verify_member(store, "/frameX/", &anchor, long_name, KVSPACE_OK, offset);
     assert(!kvspaceDeltree(store, "/frameX/"));
     verify_member(store, "/frameX/", &anchor, long_name, KVSPACE_MISSING, 0);
+    assert(!kvspaceRealloc(store, "/frameY/new", NULL, 8, 0, &offset));
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {
         void *other = kvspaceConnect(address);
         assert(other && !kvspaceRealloc(other, "new", &anchor, 8, 0, &offset));
+        assert(kvspaceTestNameReferences(other, "new") == 2);
         assert(!kvspaceFree(other, "new", &anchor));
+        assert(kvspaceTestNameReferences(other, "new") == 1);
         assert(!kvspaceRealloc(other, "new", &anchor, 32, 0, &offset));
         kvspaceClose(other);
         kvspaceClose(store);
@@ -209,7 +223,11 @@ int main(void) {
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     assert(!kvspaceResolveOffset(store, "/frameX/new", NULL, &offset));
     verify_member(store, "/frameX/", &anchor, "new", KVSPACE_OK, offset);
+    assert(kvspaceTestNameReferences(store, "new") == 2);
     assert(!kvspaceFree(store, "new", &anchor));
+    assert(!kvspaceResolveOffset(store, "/frameY/new", NULL, &offset));
+    assert(!kvspaceFree(store, "/frameY/new", NULL));
+    assert(!kvspaceTestNameReferences(store, "new"));
     assert(!kvspaceFree(store, "/frameY/", NULL));
     assert(!kvspaceFree(store, "", &root));
     test_name_reuse(store, address);
