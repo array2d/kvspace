@@ -415,6 +415,11 @@ static void test_shared_names(void *store, const char *address) {
     uint64_t first, second, offset;
     assert(!kvspaceRealloc(store, "/left/dup", NULL, 1, 0, &first));
     assert(!kvspaceMkindex(store, "/left/dup/"));
+    int64_t entries;
+    uint64_t maximum, bytes;
+    assert(!kvspaceListlen(store, "/left/", &entries, &maximum) && entries == 2 && maximum == 4);
+    assert(!kvspaceList(store, "/left/", key, sizeof key, &bytes, NULL, NULL));
+    assert(bytes == 9 && !memcmp(key, "dup\0dup/", bytes));
     assert(kvspaceTestNameReferences(store, "dup") == 1);
     assert(!kvspaceRealloc(store, "/right/dup", NULL, 1, 0, &second) && second != first);
     assert(kvspaceTestNameReferences(store, "dup") == 2);

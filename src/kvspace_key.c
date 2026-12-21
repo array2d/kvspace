@@ -74,7 +74,7 @@ static uint32_t *bucket(kvspace_t *store, uint32_t table, unsigned power, uint64
     return entries + (hash & ((UINT64_C(1) << power) - 1));
 }
 static uint64_t name_length(const key_node_t *parent, const key_node_t *node) {
-    return node->type == KVSPACE_STRING ? node->depth - parent->depth - 1 : scalar_width[node->type];
+    return node->depth - parent->depth - 1;
 }
 static const void *name_bytes(kvspace_t *store, const key_node_t *node) {
     if (node->type != KVSPACE_STRING)
@@ -94,8 +94,13 @@ static uint64_t member_hash(const kvspace_segment_t *segment) {
         length -= 8;
     }
     uint64_t last = 0;
-    if (length)
-        memcpy(&last, bytes, length);
+    uint8_t *tail = (uint8_t *)&last;
+    if (length & 4)
+        memcpy(tail, bytes, 4);
+    if (length & 2)
+        memcpy(tail + (length & 4), bytes + (length & 4), 2);
+    if (length & 1)
+        tail[length - 1] = bytes[length - 1];
     hash = (hash ^ last) * multiplier;
     hash = (hash ^ (hash >> 32)) * multiplier;
     return hash ^ (hash >> 32);
@@ -120,17 +125,16 @@ static int grow_table(kvspace_t *store, key_node_t *parent) {
 }
 static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_segment_t *segment,
                           bool create, const key_node_t *source) {
+    uint64_t depth = parent->depth + segment->length + 1;
     uint32_t shared = source && source->type == KVSPACE_STRING ? source->name.string : 0;
-    uint64_t hash = source ? source->hash : (parent->buckets || create ? member_hash(segment) : 0);
+    bool compare_hash = create || parent->buckets;
+    uint64_t hash = source ? source->hash : (compare_hash ? member_hash(segment) : 0);
     uint32_t number = parent->buckets ? *bucket(store, parent->buckets, parent->power, hash) : parent->first;
     while (number) {
         key_node_t *child = node_at(store, number);
-        if ((!parent->buckets || child->hash == hash) && child->type == segment->type) {
-            if (shared ? child->name.string == shared :
-                name_length(parent, child) == segment->length &&
-                !memcmp(name_bytes(store, child), segment->data, segment->length))
-                return child;
-        }
+        if (child->depth == depth && child->type == segment->type && (!compare_hash || child->hash == hash) &&
+            (shared ? child->name.string == shared : !memcmp(name_bytes(store, child), segment->data, segment->length)))
+            return child;
         number = parent->buckets ? child->collision : child->next;
     }
     if (!create)
@@ -143,8 +147,7 @@ static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_se
         return NULL;
     key_node_t *child = node_at(store, number);
     *child = (key_node_t){.parent = location(store, parent), .hash = hash,
-                          .binding = {UNBOUND, UNBOUND}, .type = segment->type,
-                          .depth = parent->depth + segment->length + 1};
+                          .binding = {UNBOUND, UNBOUND}, .type = segment->type, .depth = depth};
     if (child->type == KVSPACE_STRING) {
         child->name.string = shared ? name_tree_retain(store, shared)
                                     : name_tree_intern(store, segment->data, segment->length);
@@ -232,6 +235,17 @@ typedef struct {
     kvspace_path_t path;
     kvspace_segment_t local[8];
 } text_path_t;
+static __attribute__((cold)) kvspace_segment_t *grow_segments(text_path_t *input, kvspace_segment_t *segments,
+                                                             size_t *capacity) {
+    if (*capacity > SIZE_MAX / sizeof *segments / 2)
+        return NULL;
+    *capacity *= 2;
+    bool local = segments == input->local;
+    kvspace_segment_t *grown = realloc(local ? NULL : segments, *capacity * sizeof *segments);
+    if (grown && local)
+        memcpy(grown, segments, sizeof input->local);
+    return grown;
+}
 static int split_text(text_path_t *input, const char *key, const kvspace_anchor_t *anchor) {
     kvspace_segment_t *segments = input->local;
     input->path = (kvspace_path_t){.segments = segments, .anchor = anchor};
@@ -239,6 +253,7 @@ static int split_text(text_path_t *input, const char *key, const kvspace_anchor_
         return KVSPACE_INVALID;
     size_t capacity = sizeof input->local / sizeof input->local[0];
     const char *name = key + !anchor;
+    size_t count = 0;
     while (*name) {
         const char *end = name;
         while (*end && *end != SEPARATOR && end - name < 16)
@@ -249,25 +264,21 @@ static int split_text(text_path_t *input, const char *key, const kvspace_anchor_
         }
         if (end == name)
             return KVSPACE_INVALID;
-        if (input->path.count == capacity) {
-            if (capacity > SIZE_MAX / sizeof *segments / 2)
+        if (count == capacity) {
+            segments = grow_segments(input, segments, &capacity);
+            if (!segments)
                 return KVSPACE_BACKEND;
-            capacity *= 2;
-            kvspace_segment_t *grown = realloc(segments == input->local ? NULL : segments, capacity * sizeof *segments);
-            if (!grown)
-                return KVSPACE_BACKEND;
-            if (segments == input->local)
-                memcpy(grown, segments, sizeof input->local);
-            input->path.segments = segments = grown;
+            input->path.segments = segments;
         }
         size_t length = end - name;
         if (length > KEY_REGION_RESERVE)
             return KVSPACE_BACKEND;
-        segments[input->path.count++] = (kvspace_segment_t){name, length, KVSPACE_STRING, *end != 0};
+        segments[count++] = (kvspace_segment_t){name, length, KVSPACE_STRING, *end != 0};
         if (!*end)
             break;
         name = end + 1;
     }
+    input->path.count = count;
     return KVSPACE_OK;
 }
 static void release_text(text_path_t *input) {

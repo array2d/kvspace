@@ -31,7 +31,9 @@ static uint32_t allocate_name_branch(kvspace_t *store, unsigned kind, uint64_t d
     uint32_t number = key_block_allocate(store, &store->header->free_name_branches[kind], bytes);
     if (number) {
         name_branch_t *branch = key_block_at(store, number);
-        memset(branch, 0, bytes);
+        if (kind >= NAME_NODE48)
+            memset(branch, 0, bytes);
+        branch->count = 0;
         branch->depth = depth;
         branch->kind = kind;
     }
@@ -95,17 +97,31 @@ static bool resize_name_branch(kvspace_t *store, uint32_t *link, unsigned kind) 
     *link = number;
     return true;
 }
-static uint32_t candidate_name(kvspace_t *store, const uint8_t *bytes, uint64_t length) {
-    uint32_t number = store->header->name_root;
-    while (number && !(number & NAME_LEAF)) {
-        name_branch_t *branch = key_block_at(store, number);
+typedef struct {
+    uint32_t *link;
+    uint64_t minimum_depth;
+} name_position_t;
+static uint32_t find_name(kvspace_t *store, const uint8_t *bytes, uint64_t length, name_position_t *position) {
+    uint32_t *link = &store->header->name_root;
+    uint64_t minimum_depth = 0;
+    while (*link && !(*link & NAME_LEAF)) {
+        name_branch_t *branch = key_block_at(store, *link);
         uint32_t *child = name_edge(branch, name_byte(bytes, length, branch->depth));
-        number = child ? *child : first_name_child(branch);
+        if (!child)
+            break;
+        minimum_depth = branch->depth + 1;
+        link = child;
     }
+    position->link = link;
+    position->minimum_depth = minimum_depth;
+    uint32_t number = *link;
+    while (number && !(number & NAME_LEAF))
+        number = first_name_child(key_block_at(store, number));
     return number & ~NAME_LEAF;
 }
-static bool insert_name(kvspace_t *store, uint32_t number, const shared_name_t *previous, uint64_t common) {
-    uint32_t *link = &store->header->name_root;
+static bool insert_name(kvspace_t *store, uint32_t number, const shared_name_t *previous, uint64_t common,
+                        name_position_t position) {
+    uint32_t *link = common < position.minimum_depth ? &store->header->name_root : position.link;
     uint32_t leaf = number | NAME_LEAF;
     if (!*link) {
         *link = leaf;
@@ -138,10 +154,11 @@ static bool insert_name(kvspace_t *store, uint32_t number, const shared_name_t *
 uint32_t name_tree_intern(kvspace_t *store, const uint8_t *bytes, uint64_t length) {
     uint64_t common = 0;
     const shared_name_t *previous = NULL;
-    uint32_t number = candidate_name(store, bytes, length);
+    name_position_t position;
+    uint32_t number = find_name(store, bytes, length, &position);
     if (number) {
         previous = key_block_at(store, number);
-        if (previous->length == length && !memcmp(previous->bytes, bytes, length))
+        if ((*position.link & NAME_LEAF) && previous->length == length && !memcmp(previous->bytes, bytes, length))
             return name_tree_retain(store, number);
         uint64_t limit = previous->length < length ? previous->length : length;
         while (limit - common >= sizeof(uint64_t) &&
@@ -159,7 +176,7 @@ uint32_t name_tree_intern(kvspace_t *store, const uint8_t *bytes, uint64_t lengt
     name->length = length;
     name->references = 1;
     memcpy(name->bytes, bytes, length);
-    if (!insert_name(store, number, previous, common)) {
+    if (!insert_name(store, number, previous, common, position)) {
         key_block_release(store, &store->header->free_names[power], number);
         return 0;
     }
@@ -214,7 +231,8 @@ uint32_t kvspaceTestNameReferences(void *handle, const char *text) {
     if (index_enter(store, false))
         return UINT32_MAX;
     size_t length = strlen(text);
-    uint32_t number = candidate_name(store, (const uint8_t *)text, length);
+    name_position_t position;
+    uint32_t number = find_name(store, (const uint8_t *)text, length, &position);
     shared_name_t *name = key_block_at(store, number);
     uint32_t references = number && name->length == length && !memcmp(name->bytes, text, length)
                               ? name->references : 0;
