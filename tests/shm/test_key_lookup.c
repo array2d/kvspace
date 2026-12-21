@@ -360,6 +360,55 @@ static void test_typed_paths(void *store, const char *address) {
     parts[0].directory = 0;
     assert(kvspacePathResolveOffset(store, &absolute, &offset) == KVSPACE_INVALID);
 }
+static void test_name_tree(void *store) {
+    char key[32] = "/prefix";
+    uint64_t offsets[256], offset;
+    for (unsigned round = 0; round < 2; ++round) {
+        for (unsigned index = 0; index < 256; ++index) {
+            unsigned byte = (index * 137) & 255;
+            if (byte == '/')
+                continue;
+            key[7] = (char)byte;
+            assert(!kvspaceRealloc(store, key, NULL, 8, 0, offsets + byte));
+            assert(kvspaceTestNameReferences(store, key + 1) == 1);
+        }
+        for (unsigned index = 0; index < 256; ++index) {
+            unsigned byte = (index * 53 + 71) & 255;
+            if (byte == '/')
+                continue;
+            key[7] = (char)byte;
+            assert(!kvspaceResolveOffset(store, key, NULL, &offset) && offset == offsets[byte]);
+            assert(kvspaceTestNameReferences(store, key + 1) == 1);
+            assert(!kvspaceFree(store, key, NULL));
+            assert(!kvspaceTestNameReferences(store, key + 1));
+        }
+    }
+    size_t length = 65537;
+    char *long_key = malloc(length + 3);
+    assert(long_key);
+    long_key[0] = '/';
+    memset(long_key + 1, 'x', length);
+    long_key[length + 2] = 0;
+    for (unsigned index = 0; index < 12; ++index) {
+        long_key[length + 1] = 'a' + index;
+        assert(!kvspaceRealloc(store, long_key, NULL, 8, 0, &offset));
+    }
+    long_key[512] = 'y';
+    assert(!kvspaceRealloc(store, long_key, NULL, 8, 0, &offset));
+    assert(kvspaceTestNameReferences(store, long_key + 1) == 1);
+    long_key[512] = 'x';
+    long_key[128] = 0;
+    assert(!kvspaceRealloc(store, long_key, NULL, 8, 0, &offset));
+    assert(kvspaceTestNameReferences(store, long_key + 1) == 1);
+    long_key[128] = 'x';
+    for (unsigned index = 0; index < 12; ++index) {
+        long_key[length + 1] = 'a' + index;
+        assert(kvspaceTestNameReferences(store, long_key + 1) == 1);
+        assert(!kvspaceFree(store, long_key, NULL));
+    }
+    assert(!kvspaceDeltree(store, "/"));
+    free(long_key);
+}
 static void test_shared_names(void *store, const char *address) {
     const char *member = "shared-member-name-longer-than-sixteen-bytes";
     char key[160];
@@ -465,6 +514,7 @@ int main(void) {
         fprintf(stderr, "FAIL: connect %s\n", dsn);
         return 1;
     }
+    test_name_tree(h);
     test_key_validity(h);
     test_suffix_validity(h);
     test_lookup_matches_writes(h);

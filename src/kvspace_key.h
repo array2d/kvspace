@@ -1,5 +1,29 @@
 #ifndef KVSPACE_KEY_H
 #define KVSPACE_KEY_H
 #include "kvspace_internal.h"
+
+enum { KEY_BLOCK_SIZE = 32 };
+static inline void *key_block_at(kvspace_t *store, uint32_t number) {
+    return store->keys + (uint64_t)number * KEY_BLOCK_SIZE;
+}
+uint32_t key_block_allocate(kvspace_t *store, uint32_t *head, uint64_t bytes);
+void key_block_release(kvspace_t *store, uint32_t *head, uint32_t number);
 void initialize_index(kvspace_t *store);
+
+typedef struct {
+    uint64_t length;
+    uint32_t references;
+    uint8_t bytes[];
+} shared_name_t;
+static inline const uint8_t *name_tree_bytes(kvspace_t *store, uint32_t number) {
+    const shared_name_t *name = key_block_at(store, number);
+    return name->bytes;
+}
+static inline uint32_t name_tree_retain(kvspace_t *store, uint32_t number) {
+    shared_name_t *name = key_block_at(store, number);
+    ++name->references;
+    return number;
+}
+uint32_t name_tree_intern(kvspace_t *store, const uint8_t *bytes, uint64_t length);
+void name_tree_release(kvspace_t *store, uint32_t number);
 #endif
