@@ -351,15 +351,15 @@ int main(void) {
         }
         kvspace_anchor_t moved = {0};
         CHECK(kvspaceAnchorOf(h, "/mv/", &moved) == KVSPACE_OK,"anchor_of /mv/ after growth");
-        CHECK(moved.node_offset != old_anchor.node_offset,
-              "anchor node did not move after growth (offset %llu)",
+        CHECK(moved.node_offset == old_anchor.node_offset,
+              "anchor node moved after growth (offset %llu)",
               (unsigned long long)old_anchor.node_offset);
         CHECK(moved.epoch != old_anchor.epoch,
               "epoch did not advance after growth (%llu)",
               (unsigned long long)old_anchor.epoch);
         CHECK(run_child_relative(dsn, h, &old_anchor, "c", c_offset, body,
                                  sizeof body) == 0,
-              "MOVED old anchor relative resolve failed across process");
+              "stable anchor relative resolve failed across process");
     }
     {
         uint8_t dbody[2] = {0x5a, 0x5b};

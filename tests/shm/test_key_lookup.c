@@ -1,4 +1,6 @@
 #define _GNU_SOURCE
+#undef NDEBUG
+#include <assert.h>
 #include "kvspace_test_hooks.h"
 #include "kvspace/kvspace.h"
 #include "kvspace/kvspace_xvalue.h"
@@ -16,11 +18,11 @@ static int failures;
             ++failures; \
         } \
     } while (0)
-#define KEY_LIMIT 1024
+#define BOUNDARY_SAMPLE 1024
 static const char meta_root[] = "/.kvspace-meta";
 static int expect_valid(const char *key) {
     size_t length = strlen(key);
-    if (length == 0 || length >= KEY_LIMIT || key[0] != '/')
+    if (length == 0 || key[0] != '/')
         return 0;
     if (strstr(key, "//"))
         return 0;
@@ -31,9 +33,6 @@ static int expect_valid(const char *key) {
     return 1;
 }
 static int expect_valid_suffix(const char *suffix, size_t anchor_depth) {
-    size_t length = strlen(suffix);
-    if (anchor_depth + length >= KEY_LIMIT)
-        return 0;
     if (suffix[0] == '/' || strstr(suffix, "//"))
         return 0;
     size_t name_length = sizeof meta_root - 2;
@@ -82,7 +81,7 @@ static void check_suffix(void *h, const kvspace_anchor_t *anchor, const char *te
         CHECK(kvspaceFree(h, suffix, anchor) == KVSPACE_INVALID, "invalid anchored free");
     }
     if ((rc != KVSPACE_INVALID) != valid) {
-        CHECK(0, "anchor(depth=%u) 后缀合法性判定不符：期望 %s，rc=%d", anchor->depth,
+        CHECK(0, "anchor(depth=%llu) 后缀合法性判定不符：期望 %s，rc=%d", (unsigned long long)anchor->depth,
               valid ? "合法" : "非法", rc);
         show_bytes(suffix);
     }
@@ -125,14 +124,14 @@ static void test_key_validity(void *h) {
     for_each_text(alphabet, 4, 8, visit_root, h, NULL);
     static const char *const tails[] = {"", "/", "/x", "é", "éx", "x",
                                         "//", "/é", "-x", "/x/"};
-    char key[KEY_LIMIT + 64];
+    char key[BOUNDARY_SAMPLE + 64];
     for (size_t prefix = 1; prefix <= sizeof meta_root - 1; prefix++)
         for (size_t t = 0; t < sizeof tails / sizeof tails[0]; t++) {
             memcpy(key, meta_root, prefix);
             strcpy(key + prefix, tails[t]);
             check_root_key(h, key);
         }
-    for (size_t length = KEY_LIMIT - 4; length <= KEY_LIMIT + 4; length++) {
+    for (size_t length = BOUNDARY_SAMPLE - 4; length <= BOUNDARY_SAMPLE + 4; length++) {
         fill_key(key, length);
         check_root_key(h, key);
         fill_key(key, length);
@@ -148,14 +147,14 @@ static void test_key_validity(void *h) {
         memcpy(key + length - 2, "//", 2);
         check_root_key(h, key);
     }
-    fill_key(key, KEY_LIMIT - 1);
+    for (size_t length = BOUNDARY_SAMPLE - 1; length <= BOUNDARY_SAMPLE + 1; ++length) {
+        uint64_t written, found;
+        fill_key(key, length);
+        assert(!kvspaceRealloc(h, key, NULL, 1, 0, &written));
+        assert(!kvspaceResolveOffset(h, key, NULL, &found) && written == found);
+        assert(!kvspaceFree(h, key, NULL));
+    }
     uint64_t off = 0;
-    CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &off) == KVSPACE_OK, "长度 %d 的 key 必须可写", KEY_LIMIT - 1);
-    CHECK(kvspaceResolveOffset(h, key, NULL, &off) == KVSPACE_OK, "长度 %d 的 key 必须可解析", KEY_LIMIT - 1);
-    CHECK(kvspaceFree(h, key, NULL) == KVSPACE_OK, "长度 %d 的 key 必须可删", KEY_LIMIT - 1);
-    fill_key(key, KEY_LIMIT);
-    CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &off) == KVSPACE_INVALID, "长度 %d 的 key 写入必须 INVALID", KEY_LIMIT);
-    CHECK(kvspaceFree(h, key, NULL) == KVSPACE_INVALID, "长度 %d 的 key 删除必须 INVALID", KEY_LIMIT);
     static const char *const invalid_keys[] = {"", "a", "a/b", "//", "/a//b",
                                                "/.kvspace-meta", "/.kvspace-meta/x"};
     for (size_t i = 0; i < sizeof invalid_keys / sizeof invalid_keys[0]; i++) {
@@ -192,15 +191,15 @@ static void test_suffix_validity(void *h) {
     int root_rc = kvspaceAnchorOf(h, "/", &root_anchor);
     int nested_rc = kvspaceAnchorOf(h, "/s/", &nested_anchor);
     CHECK(root_rc == KVSPACE_OK && root_anchor.depth == 1 && root_anchor.node_offset != 0,
-          "根 anchor：rc=%d depth=%u", root_rc, root_anchor.depth);
+          "根 anchor：rc=%d depth=%llu", root_rc, (unsigned long long)root_anchor.depth);
     CHECK(nested_rc == KVSPACE_OK && nested_anchor.depth == 3 && nested_anchor.node_offset != 0,
-          "/s/ anchor：rc=%d depth=%u", nested_rc, nested_anchor.depth);
+          "/s/ anchor：rc=%d depth=%llu", nested_rc, (unsigned long long)nested_anchor.depth);
     if (root_rc != KVSPACE_OK || nested_rc != KVSPACE_OK)
         return;
     for_each_text(alphabet, 4, 7, visit_suffix, h, &root_anchor);
     for_each_text(alphabet, 4, 7, visit_suffix, h, &nested_anchor);
     static const char *const tails[] = {"", "/", "/x", "é", "éx", "x", "//"};
-    char suffix[KEY_LIMIT + 64];
+    char suffix[BOUNDARY_SAMPLE + 64];
     for (size_t prefix = 1; prefix <= sizeof meta_root - 2; prefix++)
         for (size_t t = 0; t < sizeof tails / sizeof tails[0]; t++) {
             memcpy(suffix, meta_root + 1, prefix);
@@ -208,7 +207,7 @@ static void test_suffix_validity(void *h) {
             check_suffix(h, &root_anchor, suffix);
             check_suffix(h, &nested_anchor, suffix);
         }
-    for (size_t length = KEY_LIMIT - 6; length <= KEY_LIMIT + 2; length++) {
+    for (size_t length = BOUNDARY_SAMPLE - 6; length <= BOUNDARY_SAMPLE + 2; length++) {
         memset(suffix, 'a', length);
         suffix[length] = 0;
         check_suffix(h, &root_anchor, suffix);
@@ -217,59 +216,6 @@ static void test_suffix_validity(void *h) {
         check_suffix(h, &root_anchor, suffix);
         check_suffix(h, &nested_anchor, suffix);
     }
-}
-static void add_children(void *h, const char *directory, int first, int last) {
-    static const char skipped[] = "/sx";
-    char key[64];
-    int ordinal = 0;
-    for (int byte = '!'; byte <= '~' && ordinal < last; byte++) {
-        if (strchr(skipped, byte))
-            continue;
-        if (ordinal++ < first)
-            continue;
-        uint64_t off = 0;
-        snprintf(key, sizeof key, "%s%c", directory, byte);
-        CHECK(kvspaceRealloc(h, key, NULL, 1, 0, &off) == KVSPACE_OK, "realloc %s", key);
-    }
-    CHECK(ordinal == last, "首字节各不相同的子项不够：%d/%d", ordinal, last);
-}
-static void test_walk_from_moved_node(void *h) {
-    kvspace_t *store = (kvspace_t *)h;
-    uint64_t x_off = 0, y_off = 0, found = 0;
-    int moved = -1;
-    CHECK(kvspaceMkindex(h, "/d/") == KVSPACE_OK, "mkindex /d/");
-    CHECK(kvspaceRealloc(h, "/d/x", NULL, 8, 0, &x_off) == KVSPACE_OK, "realloc /d/x");
-    CHECK(kvspaceRealloc(h, "/d/sub/deep/y", NULL, 8, 0, &y_off) == KVSPACE_OK, "realloc /d/sub/deep/y");
-    kvspace_anchor_t anchor = {0};
-    CHECK(kvspaceAnchorOf(h, "/d/", &anchor) == KVSPACE_OK, "anchor_of /d/");
-    int rc = kvspaceTestArtWalkFromNode(store, anchor.node_offset, "x", &found, &moved);
-    CHECK(rc == KVSPACE_OK && found == x_off && moved == 0,
-          "增长前从节点起走：rc=%d off=%llu（期望 %llu）moved=%d", rc,
-          (unsigned long long)found, (unsigned long long)x_off, moved);
-    static const int grow_to[] = {6, 20, 60};
-    int children = 0;
-    for (size_t step = 0; step < sizeof grow_to / sizeof grow_to[0]; step++) {
-        add_children(h, "/d/", children, grow_to[step]);
-        children = grow_to[step];
-        rc = kvspaceTestArtWalkFromNode(store, anchor.node_offset, "x", &found, &moved);
-        CHECK(moved == 1, "子项到 %d 个后旧节点必须已是 MOVED，否则本测试没有测到搬迁", children);
-        CHECK(rc == KVSPACE_OK && found == x_off,
-              "从 MOVED 节点起走必须跟到新节点（%d 个子项）：rc=%d off=%llu（期望 %llu）",
-              children, rc, (unsigned long long)found, (unsigned long long)x_off);
-        rc = kvspaceTestArtWalkFromNode(store, anchor.node_offset, "sub/deep/y", &found, &moved);
-        CHECK(rc == KVSPACE_OK && found == y_off,
-              "从 MOVED 节点起走多级后缀（%d 个子项）：rc=%d off=%llu（期望 %llu）",
-              children, rc, (unsigned long long)found, (unsigned long long)y_off);
-        rc = kvspaceTestArtWalkFromNode(store, anchor.node_offset, "absent", &found, &moved);
-        CHECK(rc == KVSPACE_MISSING && found == 0,
-              "从 MOVED 节点起走不存在的后缀必须 MISSING（%d 个子项）：rc=%d", children, rc);
-        rc = kvspaceResolveOffset(h, "x", &anchor, &found);
-        CHECK(rc == KVSPACE_OK && found == x_off, "旧 anchor 解析（%d 个子项）：rc=%d", children, rc);
-        rc = kvspaceResolveOffset(h, "/d/x", NULL, &found);
-        CHECK(rc == KVSPACE_OK && found == x_off, "全路径解析（%d 个子项）：rc=%d", children, rc);
-    }
-    rc = kvspaceTestArtWalkFromNode(store, 0, "x", &found, &moved);
-    CHECK(rc == KVSPACE_ANCHOR_INVALID, "偏移 0 不是节点，必须 ANCHOR_INVALID：rc=%d", rc);
 }
 static void test_lookup_matches_writes(void *h) {
     enum { KEYS = 3000 };
@@ -303,6 +249,156 @@ static void test_lookup_matches_writes(void *h) {
     CHECK(kvspaceResolveOffset(h, prefix_only, NULL, &found) == KVSPACE_MISSING,
           "只是别的 key 的前缀、自身无值的路径必须 MISSING");
 }
+static void test_typed_paths(void *store, const char *address) {
+    uint8_t payload[16] = {0};
+    kvspace_segment_t parts[] = {
+        {"vthread", 7, KVSPACE_STRING, 1},
+        {payload, 1, KVSPACE_BOOL, 0},
+    };
+    kvspace_path_t parent = {parts, 1, NULL};
+    kvspace_path_t absolute = {parts, 2, NULL};
+    kvspace_anchor_t anchor;
+    assert(!kvspacePathMakeIndex(store, &parent));
+    assert(!kvspaceAnchorOf(store, "/vthread/", &anchor));
+    kvspace_path_t relative = {parts + 1, 1, &anchor};
+    const unsigned widths[] = {1,1,1,2,4,8,1,2,4,8,1,1,2,2,4,8,16};
+    uint64_t offsets[128], count = 0, offset;
+    for (unsigned type = KVSPACE_STRING; type <= KVSPACE_FLOAT128_E15M112; ++type) {
+        parts[1].type = type;
+        parts[1].length = widths[type];
+        unsigned variants = type == KVSPACE_STRING ? 1 : type == KVSPACE_BOOL ? 2 : 6;
+        for (unsigned variant = 0; variant < variants; ++variant) {
+            memset(payload, 0, sizeof payload);
+            if (type == KVSPACE_STRING)
+                payload[0] = '1';
+            else if (variant == 1)
+                payload[0] = 1;
+            else if (variant == 2)
+                payload[0] = 0x2f;
+            else if (variant == 3)
+                payload[widths[type] - 1] = 128;
+            else if (variant >= 4) {
+                memset(payload, 255, widths[type]);
+                if (variant == 5)
+                    payload[widths[type] - 1] = 127;
+            }
+            assert(!kvspacePathRealloc(store, &relative, 8, 0, offsets + count));
+            assert(!kvspacePathResolveOffset(store, &absolute, &offset) && offset == offsets[count]);
+            ++count;
+        }
+    }
+    uint32_t floating[] = {0x3f800000, 0x7f800000, 0xff800000, 0x7fc00001, 0x7fc00002};
+    for (unsigned index = 0; index < sizeof floating / sizeof *floating; ++index) {
+        parts[1] = (kvspace_segment_t){floating + index, 4, KVSPACE_FLOAT32_E8M23, 0};
+        assert(!kvspacePathRealloc(store, &absolute, 8, 0, offsets + count++));
+    }
+    uint64_t identifier = UINT64_C(4294967343);
+    parts[1] = (kvspace_segment_t){&identifier, 8, KVSPACE_UINT64, 1};
+    assert(!kvspacePathMakeIndex(store, &absolute));
+    assert(!kvspacePathResolveOffset(store, &relative, offsets + count++));
+    kvspace_anchor_t thread;
+    assert(!kvspacePathAnchorOf(store, &relative, &thread));
+    assert(!kvspaceRealloc(store, "state", &thread, 8, 0, &offset));
+    assert(kvspacePathFree(store, &relative) == KVSPACE_HAS_CHILDREN);
+    assert(kvspaceResolveOffset(store, "/vthread/4294967343/state", NULL, &offset) == KVSPACE_MISSING);
+    assert(!kvspaceResolveOffset(store, "/vthread/1", NULL, &offset) && offset == offsets[0]);
+    kvspace_listing_t listing = {0};
+    assert(!kvspacePathList(store, &parent, &listing));
+    assert(listing.count == count && listing.maximum == 16);
+    uint64_t length;
+    assert(kvspaceList(store, "/vthread/", NULL, 0, &length, NULL, NULL) == KVSPACE_INVALID);
+    listing.members = calloc(count, sizeof *listing.members);
+    listing.data = malloc(listing.bytes);
+    listing.data_capacity = listing.bytes;
+    listing.member_capacity = count - 1;
+    assert(kvspacePathList(store, &parent, &listing) == KVSPACE_CAPACITY && listing.count == count);
+    assert(!listing.members[0].data);
+    listing.member_capacity++;
+    assert(!kvspacePathList(store, &parent, &listing));
+    assert(!kvspaceCpdir(store, "/vthread/", "/copy/"));
+    kvspace_anchor_t replica;
+    assert(!kvspaceAnchorOf(store, "/copy/", &replica));
+    for (uint64_t index = 0; index < count; ++index) {
+        kvspace_path_t key = {listing.members + index, 1, &anchor};
+        assert(!kvspacePathResolveOffset(store, &key, &offset) && offset == offsets[index]);
+        key.anchor = &replica;
+        assert(!kvspacePathResolveOffset(store, &key, &offset) && offset != offsets[index]);
+        if (listing.members[index].directory)
+            assert(!kvspacePathDeleteTree(store, &key));
+        else
+            assert(!kvspacePathFree(store, &key));
+        assert(kvspacePathResolveOffset(store, &key, &offset) == KVSPACE_MISSING);
+    }
+    free(listing.members);
+    free(listing.data);
+    void *other = kvspaceConnect(address);
+    assert(other && kvspaceXvalueInProcessAddress(store) != kvspaceXvalueInProcessAddress(other));
+    assert(!kvspacePathResolveOffset(other, &relative, &offset) && offset == offsets[count - 1]);
+    kvspace_segment_t duplicate = {"branch", 6, KVSPACE_STRING, 1};
+    kvspace_path_t destination = {&duplicate, 1, NULL};
+    assert(!kvspacePathCopyTree(other, &relative, &destination));
+    assert(!kvspaceResolveOffset(store, "/branch/state", NULL, &offset));
+    assert(!kvspacePathCopy(store, &destination, &relative));
+    assert(!kvspacePathDeleteTree(other, &absolute));
+    assert(kvspacePathResolveOffset(store, &relative, &offset) == KVSPACE_MISSING);
+    assert(!kvspaceRealloc(store, "state", &thread, 8, 0, &offset));
+    assert(!kvspacePathMakeIndex(store, &relative));
+    assert(!kvspacePathDeleteTree(store, &parent));
+    assert(!kvspacePathDeleteTree(store, &destination));
+    assert(!kvspaceDeltree(store, "/copy"));
+    kvspaceClose(other);
+    uint8_t invalid = 2;
+    parts[1] = (kvspace_segment_t){&invalid, 1, KVSPACE_BOOL, 0};
+    assert(kvspacePathRealloc(store, &relative, 8, 0, &offset) == KVSPACE_INVALID && !offset);
+    parts[1].type = KVSPACE_FLOAT64_E11M52;
+    assert(kvspacePathFree(store, &relative) == KVSPACE_INVALID);
+    parts[1] = (kvspace_segment_t){"a/b", 3, KVSPACE_STRING, 0};
+    assert(kvspacePathResolveOffset(store, &relative, &offset) == KVSPACE_INVALID);
+    parts[0].directory = 0;
+    assert(kvspacePathResolveOffset(store, &absolute, &offset) == KVSPACE_INVALID);
+}
+static void test_long_paths(void *store) {
+    size_t length = 1u << 20;
+    char *key = malloc(length + 32);
+    assert(key);
+    memcpy(key, "/long/", 6);
+    memset(key + 6, 's', length);
+    strcpy(key + 6 + length, "/");
+    uint64_t offset, found, bytes, count;
+    assert(!kvspaceMkindex(store, key));
+    kvspace_anchor_t anchor;
+    assert(!kvspaceAnchorOf(store, key, &anchor) && anchor.depth == length + 7);
+    assert(!kvspaceRealloc(store, "item", &anchor, 8, 0, &offset));
+    strcpy(key + length + 7, "item");
+    assert(!kvspaceResolveOffset(store, key, NULL, &found) && found == offset);
+    assert(!kvspaceRealloc(store, key, NULL, 1024, 8, &found) && found != offset);
+    assert(!kvspaceList(store, "/long/", NULL, 0, &bytes, &count, NULL));
+    assert(bytes == length + 2 && count == 1);
+    char *name = malloc(bytes);
+    assert(name && !kvspaceList(store, "/long/", name, bytes, &bytes, &count, NULL));
+    assert(!memcmp(name, key + 6, length + 1) && name[length + 1] == 0);
+    free(name);
+    assert(!kvspaceCpdir(store, "/long", "/twin"));
+    memcpy(key, "/twin/", 6);
+    assert(!kvspaceResolveOffset(store, key, NULL, &offset));
+    assert(!kvspaceFree(store, key, NULL));
+    assert(!kvspaceDeltree(store, "/twin/"));
+    assert(!kvspaceDeltree(store, "/long/"));
+    assert(kvspaceResolveOffset(store, "item", &anchor, &offset) == KVSPACE_MISSING);
+    memcpy(key, "/deep/", 6);
+    for (size_t index = 0; index < 65536; ++index)
+        memcpy(key + 6 + 2 * index, "n/", 2);
+    strcpy(key + 6 + 2 * 65536, "leaf");
+    assert(!kvspaceRealloc(store, key, NULL, 8, 0, &offset));
+    assert(!kvspaceResolveOffset(store, key, NULL, &found) && found == offset);
+    assert(!kvspaceCpdir(store, "/deep/", "/twin/"));
+    memcpy(key, "/twin/", 6);
+    assert(!kvspaceResolveOffset(store, key, NULL, &found) && found != offset);
+    assert(!kvspaceFree(store, key, NULL));
+    assert(!kvspaceDeltree(store, "/deep/"));
+    assert(kvspaceCpdir(store, "/missing/child", "/") == KVSPACE_INVALID);
+    free(key);
+}
 int main(void) {
     char path[] = "/tmp/kvspace-key-lookup-XXXXXX";
     char *dir = mkdtemp(path);
@@ -319,8 +415,9 @@ int main(void) {
     }
     test_key_validity(h);
     test_suffix_validity(h);
-    test_walk_from_moved_node(h);
     test_lookup_matches_writes(h);
+    test_typed_paths(h, dsn);
+    test_long_paths(h);
     kvspaceClose(h);
     char cmd[600];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);

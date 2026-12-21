@@ -45,8 +45,8 @@ int main(void) {
     CHECK(rc == KVSPACE_OK,"anchor_of /d/ rc=%d", rc);
     CHECK(anchor.node_offset > 0, "anchor 必须是正的 key 区偏移，实际 %llu",
           (unsigned long long)anchor.node_offset);
-    CHECK(anchor.depth == 3, "anchor.depth 应是父 key 字节数 3，实际 %u",
-          anchor.depth);
+    CHECK(anchor.depth == 3, "anchor.depth 应是父 key 字节数 3，实际 %llu",
+          (unsigned long long)anchor.depth);
     CHECK(anchor.flags == KVSPACE_ANCHOR_FLAG_INDEX,
           "anchor.flags 应含 INDEX，实际 %u", anchor.flags);
     uint64_t child_off = 0;
@@ -69,14 +69,14 @@ int main(void) {
         CHECK(rc == KVSPACE_OK,"realloc %s rc=%d", siblings[i], rc);
     }
     int64_t child_count = 0;
-    uint32_t max_name_length = 0;
+    uint64_t max_name_length = 0;
     rc = kvspaceListlen(h, "/d/", &child_count, &max_name_length);
-    CHECK(rc == KVSPACE_OK && child_count == 6,"/d/ 必须有 6 个子项（N4 上限 4，必然已增长）：rc=%d n=%lld",
+    CHECK(rc == KVSPACE_OK && child_count == 6,"/d/ 必须有 6 个子项：rc=%d n=%lld",
           rc, (long long)child_count);
     uint64_t grown_off = 0;
     rc = kvspaceResolveOffset(h, "x", &anchor, &grown_off);
     CHECK(rc == KVSPACE_OK && grown_off == off,
-          "节点增长（ART_MOVED）后旧 anchor 仍须解析到同一偏移：rc=%d "
+          "成员增加后旧 anchor 仍须解析到同一偏移：rc=%d "
           "off=%llu vs %llu",
           rc, (unsigned long long)grown_off, (unsigned long long)off);
     rc = kvspaceResolveOffset(h, "/d/x", &anchor, &child_off);

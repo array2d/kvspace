@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <kvspace/kvspace.h>
 #include <kvspace/kvspace_xvalue.h>
 #include <stdint.h>
@@ -54,11 +55,11 @@ static void test_makeindex_free(void *kv) {
 static void test_list(void *kv) {
     uint64_t off = 0;
     int64_t count = -1;
-    uint32_t max_name = 0;
+    uint64_t max_name = 0;
     CHECK(kvspaceMkindex(kv, "/ls/") == KVSPACE_OK,"makeindex /ls/ 失败");
     CHECK(kvspaceListlen(kv, "/ls/", &count, &max_name) ==
               KVSPACE_OK,"listlen 空索引失败");
-    CHECK(count == 0 && max_name == 0, "空索引 N/M 应为 0/0，实得 %lld/%u",
+    CHECK(count == 0 && max_name == 0, "空索引 N/M 应为 0/0，实得 %lld/%" PRIu64 "",
           (long long)count, max_name);
     const char *names[] = {"aa", "bbb", "c"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
@@ -69,27 +70,27 @@ static void test_list(void *kv) {
     CHECK(kvspaceListlen(kv, "/ls/", &count, &max_name) ==
               KVSPACE_OK,"listlen 失败");
     CHECK(count == 3, "N 应为 3，实得 %lld", (long long)count);
-    CHECK(max_name == 3, "M 应为最长子项字节数 3，实得 %u", max_name);
-    uint32_t length = 0, listed = 0;
+    CHECK(max_name == 3, "M 应为最长子项字节数 3，实得 %" PRIu64 "", max_name);
+    uint64_t length = 0, listed = 0;
     uint64_t generation = 0;
     CHECK(kvspaceList(kv, "/ls/", NULL, 0, &length, &listed, &generation) == KVSPACE_OK,"list(NULL 只探测) 失败");
     CHECK(length == 9 && listed == 3,
-          "list 探测应得 length=9 count=3，实得 %u/%u", length, listed);
+          "list 探测应得 length=9 count=3，实得 %" PRIu64 "/%" PRIu64 "", length, listed);
     char buf[32];
-    uint32_t length2 = 0, listed2 = 0;
+    uint64_t length2 = 0, listed2 = 0;
     uint64_t generation2 = 0;
     CHECK(kvspaceList(kv, "/ls/", buf, sizeof buf, &length2, &listed2,
                       &generation2) == KVSPACE_OK,"list 复制失败");
     CHECK(length2 == 9 && listed2 == 3,
-          "list 复制应得 length=9 count=3，实得 %u/%u", length2, listed2);
+          "list 复制应得 length=9 count=3，实得 %" PRIu64 "/%" PRIu64 "", length2, listed2);
     CHECK(memcmp(buf, "aa\0bbb\0c\0", 9) == 0,
           "list 输出的 NUL 分隔串不对（前 9 字节）");
-    uint32_t short_len = 0, short_count = 0;
+    uint64_t short_len = 0, short_count = 0;
     uint64_t short_gen = 0;
     CHECK(kvspaceList(kv, "/ls/", buf, 4, &short_len, &short_count, &short_gen) == KVSPACE_CAPACITY,
           "容量不足应返回 CAPACITY");
     CHECK(short_len == 9 && short_count == 3,
-          "容量不足仍须回报所需 length=9 count=3，实得 %u/%u", short_len,
+          "容量不足仍须回报所需 length=9 count=3，实得 %" PRIu64 "/%" PRIu64 "", short_len,
           short_count);
     uint64_t gen_before = 0, gen_add = 0, gen_modify = 0;
     CHECK(kvspaceList(kv, "/ls/", NULL, 0, &length, &listed, &gen_before) == KVSPACE_OK,"取 generation 基线失败");
@@ -110,8 +111,8 @@ static void test_list(void *kv) {
 }
 static void test_existence_three_states(void *kv) {
     int64_t count = -1;
-    uint32_t max_name = 0;
-    uint32_t length = 0, listed = 0;
+    uint64_t max_name = 0;
+    uint64_t length = 0, listed = 0;
     uint64_t generation = 0;
     char names[64];
     uint64_t off = 0;
@@ -138,18 +139,18 @@ static void test_existence_three_states(void *kv) {
     CHECK(kvspaceListlen(kv, "/empty/", &count, &max_name) ==
               KVSPACE_OK,"已存在的空索引应返回 OK");
     CHECK(count == 0 && max_name == 0,
-          "已存在的空索引 N/M 应为 0/0，实得 %lld/%u", (long long)count,
+          "已存在的空索引 N/M 应为 0/0，实得 %lld/%" PRIu64 "", (long long)count,
           max_name);
     CHECK(kvspaceList(kv, "/empty/", names, sizeof names, &length, &listed,
                       &generation) == KVSPACE_OK,"已存在的空索引上 list 应返回 OK");
     CHECK(length == 0 && listed == 0,
-          "已存在的空索引 list 应得 len=0 count=0，实得 %u/%u", length, listed);
+          "已存在的空索引 list 应得 len=0 count=0，实得 %" PRIu64 "/%" PRIu64 "", length, listed);
     CHECK(kvspaceMkindex(kv, "/full/") == KVSPACE_OK,"建 /full/ 失败");
     CHECK(kvspaceRealloc(kv, "/full/ab", NULL, 1, 0, &off) == KVSPACE_OK,"建 /full/ab 失败");
     CHECK(kvspaceListlen(kv, "/full/", &count, &max_name) ==
               KVSPACE_OK,"非空索引应返回 OK");
     CHECK(count == 1 && max_name == 2,
-          "非空索引应得 N=1 M=2，实得 %lld/%u", (long long)count, max_name);
+          "非空索引应得 N=1 M=2，实得 %lld/%" PRIu64 "", (long long)count, max_name);
     CHECK(kvspaceMkindex(kv, "/desc/child/") == KVSPACE_OK,"建 /desc/child/ 失败");
     CHECK(kvspaceResolveOffset(kv, "/desc/", NULL, &off) == KVSPACE_MISSING, "前缀没有独立值");
     CHECK(kvspaceFree(kv, "/desc/", NULL) == KVSPACE_MISSING, "前缀没有可释放的键值");
@@ -157,7 +158,7 @@ static void test_existence_three_states(void *kv) {
     CHECK(kvspaceListlen(kv, "/desc/", &count, &max_name) ==
               KVSPACE_OK,"有后代但无根值的 /desc/ 应返回 OK（index 形态可由后代产生）");
     CHECK(count == 1 && max_name == 6,
-          "有后代无根值应得 N=1 M=6，实得 %lld/%u", (long long)count, max_name);
+          "有后代无根值应得 N=1 M=6，实得 %lld/%" PRIu64 "", (long long)count, max_name);
     CHECK(kvspaceListlen(kv, "/desc", &count, &max_name) ==
               KVSPACE_MISSING,
           "非索引形态 /desc 自己没有根值 → MISSING（「有后代即存在」只管 index 形态）");
@@ -173,7 +174,7 @@ static void test_existence_three_states(void *kv) {
 static void test_copy_and_delete(void *kv) {
     uint64_t off = 0;
     int64_t count_for_root = 0;
-    uint32_t max_for_root = 0;
+    uint64_t max_for_root = 0;
     CHECK(kvspaceRealloc(kv, "/cp/src", NULL, 4, 0, &off) == KVSPACE_OK,"建 /cp/src 失败");
     CHECK(kvspaceCp(kv, "/cp/src", "/cp/dst") == KVSPACE_OK,"kvspaceCp 失败");
     CHECK(kvspaceResolveOffset(kv, "/cp/dst", NULL, &off) == KVSPACE_OK,"cp 之后目标不存在");

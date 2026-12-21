@@ -51,15 +51,15 @@ static int attr_same(void *kv, const char *key, const uint8_t *expected,
     return data_len == expected_len &&
            memcmp(data, expected, expected_len) == 0;
 }
-static int list_name_present(const char *buffer, uint32_t length,
+static int list_name_present(const char *buffer, uint64_t length,
                              const char *name) {
-    uint32_t at = 0;
+    uint64_t at = 0;
     while (at < length) {
         const char *current = buffer + at;
         size_t current_len = strlen(current);
         if (strcmp(current, name) == 0)
             return 1;
-        at += (uint32_t)current_len + 1;
+        at += current_len + 1;
     }
     return 0;
 }
@@ -210,13 +210,13 @@ int main(void) {
         CHECK(kvspaceRealloc(kv, "/k/z/q", NULL, 1, 0, &offset) ==
                   KVSPACE_OK,"seed /k/z/q");
         int64_t count = -1;
-        uint32_t max_len = 0;
+        uint64_t max_len = 0;
         CHECK(kvspaceListlen(kv, "/k/", &count, &max_len) ==
                   KVSPACE_OK,"listlen /k/");
         CHECK(count == 2, "listlen /k/ count %lld != 2", (long long)count);
         CHECK(max_len == 3, "listlen /k/ max_len %u != 3", (unsigned)max_len);
-        uint32_t length = 0;
-        uint32_t raw_count = 0;
+        uint64_t length = 0;
+        uint64_t raw_count = 0;
         uint64_t generation = 0;
         CHECK(kvspaceList(kv, "/k/", NULL, 0, &length, &raw_count,
                           &generation) == KVSPACE_OK,"list probe /k/");

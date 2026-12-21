@@ -36,7 +36,10 @@ int main(void) {
         CHECK(t_set_wire(kv, key, v, (int32_t)n) == 0);
         free(v);
     }
-    CHECK(kvspaceTestArtAlignCheck(kv) == -1);
+    kvspace_anchor_t anchor;
+    CHECK(!kvspaceMkindex(kv, "/a/"));
+    CHECK(!kvspaceAnchorOf(kv, "/a/", &anchor));
+    CHECK(anchor.node_offset && !(anchor.node_offset % 32));
     kvspaceClose(kv);
     printf("PASS art_alignment\n");
     return 0;

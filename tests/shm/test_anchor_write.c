@@ -4,12 +4,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 static void verify_member(void *store, const char *directory, const kvspace_anchor_t *anchor,
                           const char *suffix, int expected, uint64_t offset) {
-    char path[1024];
+    char path[2048];
     assert(snprintf(path, sizeof path, "%s%s", directory, suffix) < (int)sizeof path);
     uint64_t absolute = UINT64_MAX, relative = UINT64_MAX;
     assert(kvspaceResolveOffset(store, path, NULL, &absolute) == expected);
@@ -29,7 +31,7 @@ static void promote(void *store, const char *directory, const kvspace_anchor_t *
     }
     kvspace_anchor_t current;
     assert(!kvspaceAnchorOf(store, directory, &current));
-    assert(current.node_offset != anchor->node_offset);
+    assert(current.node_offset == anchor->node_offset);
     assert(kvspaceFree(store, "", anchor) == KVSPACE_HAS_CHILDREN);
     for (int number = 0; number < 64; number++) {
         char suffix[] = {(char)('A' + number), 'x', 0};
@@ -37,6 +39,104 @@ static void promote(void *store, const char *directory, const kvspace_anchor_t *
         assert(!kvspaceFree(store, suffix, anchor));
         assert(kvspaceFree(store, suffix, anchor) == KVSPACE_MISSING);
     }
+}
+static void test_name_reuse(void *store, const char *address) {
+    char names[2][4097];
+    for (int index = 0; index < 2; ++index) {
+        memset(names[index], 'a' + index, sizeof names[index] - 1);
+        names[index][sizeof names[index] - 1] = 0;
+    }
+    kvspace_anchor_t directory;
+    assert(!kvspaceMkindex(store, "/loop/"));
+    assert(!kvspaceAnchorOf(store, "/loop/", &directory));
+    int ready[2];
+    assert(!pipe(ready));
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(ready[0]);
+        void *other = kvspaceConnect(address);
+        assert(other && write(ready[1], "r", 1) == 1);
+        close(ready[1]);
+        char name[sizeof names[0]];
+        for (unsigned round = 0; round < 10000; ++round) {
+            uint64_t bytes, count, offset;
+            assert(!kvspaceList(other, "/loop/", name, sizeof name, &bytes, &count, NULL));
+            assert(count <= 1 && bytes == count * sizeof name);
+            if (count)
+                assert(!memcmp(name, names[0], bytes) || !memcmp(name, names[1], bytes));
+            int status = kvspaceResolveOffset(other, names[round % 2], &directory, &offset);
+            assert(status == KVSPACE_OK || status == KVSPACE_MISSING);
+        }
+        kvspaceClose(other);
+        _exit(0);
+    }
+    close(ready[1]);
+    char signal;
+    assert(read(ready[0], &signal, 1) == 1);
+    close(ready[0]);
+    for (unsigned round = 0; round < 5000; ++round) {
+        uint64_t offset;
+        assert(!kvspaceRealloc(store, names[round % 2], &directory, 8, 0, &offset));
+        assert(!kvspaceFree(store, names[round % 2], &directory));
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    assert(!kvspaceFree(store, "/loop/", NULL));
+}
+static void test_copy_failure(void *store) {
+    uint64_t keep, offset;
+    assert(!kvspaceRealloc(store, "/safe/keep", NULL, 8, 0, &keep));
+    assert(!kvspaceRealloc(store, "/big/first", NULL, 8, 0, &offset));
+    assert(!kvspaceRealloc(store, "/big/value", NULL, 1300000, 0, &offset));
+    assert(kvspaceCpdir(store, "/big", "/safe") == KVSPACE_BACKEND);
+    assert(!kvspaceResolveOffset(store, "/safe/keep", NULL, &offset) && offset == keep);
+    assert(kvspaceResolveOffset(store, "/safe/first", NULL, &offset) == KVSPACE_MISSING);
+    assert(kvspaceResolveOffset(store, "/safe/value", NULL, &offset) == KVSPACE_MISSING);
+    assert(!kvspaceDeltree(store, "/big"));
+    assert(!kvspaceDeltree(store, "/safe"));
+}
+static void test_name_exhaustion(const char *address) {
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        void *store = kvspaceConnect(address);
+        assert(store);
+        struct rlimit limit;
+        assert(!getrlimit(RLIMIT_FSIZE, &limit));
+        limit.rlim_cur = 65u << 20;
+        assert(signal(SIGXFSZ, SIG_IGN) != SIG_ERR);
+        assert(!setrlimit(RLIMIT_FSIZE, &limit));
+        size_t length = 1u << 20;
+        char *key = malloc(length + 2);
+        assert(key);
+        memset(key, 'x', length + 1);
+        key[0] = '/';
+        key[length + 1] = 0;
+        uint64_t offset;
+        int number = 0;
+        for (; number < 65; ++number) {
+            key[1] = 'A' + number;
+            int status = kvspaceRealloc(store, key, NULL, 1, 0, &offset);
+            if (status == KVSPACE_BACKEND)
+                break;
+            assert(!status);
+        }
+        assert(number > 0 && number < 65 && !offset);
+        assert(kvspaceResolveOffset(store, key, NULL, &offset) == KVSPACE_MISSING);
+        assert(!kvspaceRealloc(store, "/short", NULL, 8, 0, &offset));
+        key[1] = 'A';
+        assert(!kvspaceFree(store, key, NULL));
+        key[1] = 'A' + number;
+        assert(!kvspaceRealloc(store, key, NULL, 1, 0, &offset));
+        assert(!kvspaceResolveOffset(store, key, NULL, &offset));
+        assert(!kvspaceDeltree(store, "/"));
+        free(key);
+        kvspaceClose(store);
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
 }
 int main(void) {
     char directory[] = "/tmp/kvspace-anchor-write-XXXXXX", address[256], path[256];
@@ -87,7 +187,8 @@ int main(void) {
     char long_name[1025];
     memset(long_name, 'x', sizeof long_name);
     long_name[1024 - anchor.depth] = 0;
-    reject(store, &anchor, long_name, KVSPACE_INVALID);
+    assert(!kvspaceRealloc(store, long_name, &anchor, 1, 0, &offset));
+    verify_member(store, "/frameX/", &anchor, long_name, KVSPACE_OK, offset);
     long_name[1023 - anchor.depth] = 0;
     assert(!kvspaceRealloc(store, long_name, &anchor, 1, 0, &offset));
     verify_member(store, "/frameX/", &anchor, long_name, KVSPACE_OK, offset);
@@ -111,6 +212,9 @@ int main(void) {
     assert(!kvspaceFree(store, "new", &anchor));
     assert(!kvspaceFree(store, "/frameY/", NULL));
     assert(!kvspaceFree(store, "", &root));
+    test_name_reuse(store, address);
+    test_copy_failure(store);
+    test_name_exhaustion(address);
     kvspaceClose(store);
     const char *files[] = {"store", "store.values.head", "store.values.body"};
     for (int index = 0; index < 3; index++) {

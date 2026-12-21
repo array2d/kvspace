@@ -5,6 +5,15 @@
 #include <stdio.h>
 #include <string.h>
 static const void *const exported_symbols[] = {
+    (const void *)&kvspacePathResolveOffset,
+    (const void *)&kvspacePathAnchorOf,
+    (const void *)&kvspacePathRealloc,
+    (const void *)&kvspacePathFree,
+    (const void *)&kvspacePathMakeIndex,
+    (const void *)&kvspacePathDeleteTree,
+    (const void *)&kvspacePathCopy,
+    (const void *)&kvspacePathCopyTree,
+    (const void *)&kvspacePathList,
     (const void *)&kvspaceConnect,
     (const void *)&kvspaceClose,
     (const void *)&kvspaceResolveOffset,
@@ -23,7 +32,7 @@ static const void *const exported_symbols[] = {
     (const void *)&kvspaceXvalueHeadEffectiveLen,
     (const void *)&kvspaceConstStorage,
 };
-_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == 17U,
+_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == 26U,
                "export surface changed: update this table and README together");
 int main(void) {
     for (size_t at = 0; at < sizeof(exported_symbols) / sizeof(exported_symbols[0]);

@@ -1,4 +1,5 @@
-#define _GNU_SOURCE 
+#define _GNU_SOURCE
+#include <inttypes.h>
 #include "kvspace_test_hooks.h"
 #include "test_wire.h"
 #include <stdio.h>
@@ -267,9 +268,9 @@ static void expect_children(kvspace_t *kv, const char *prefix, bool ex,
           prefix, i, names[i], expected[i]);
   list_free(names, n);
   int64_t length = -1;
-  uint32_t max_name_length = 0;
-  uint32_t raw_length = 0;
-  uint32_t raw_count = 0;
+  uint64_t max_name_length = 0;
+  uint64_t raw_length = 0;
+  uint64_t raw_count = 0;
   uint64_t generation = 0;
   int rc = kvspaceListlen(kv, prefix, &length, &max_name_length);
   if (rc == KVSPACE_MISSING || rc == KVSPACE_NOT_INDEX) {
@@ -285,8 +286,8 @@ static void expect_children(kvspace_t *kv, const char *prefix, bool ex,
   }
   CHECK(list_rc == KVSPACE_OK,"%s List raw", prefix);
   CHECK(length == (int64_t)raw_count,
-        "%s ListLen %lld, raw List %u", prefix, (long long)length, raw_count);
-  CHECK(raw_count >= (uint32_t)n, "%s raw List %u, filtered %d", prefix,
+        "%s ListLen %lld, raw List %" PRIu64 "", prefix, (long long)length, raw_count);
+  CHECK(raw_count >= (uint64_t)n, "%s raw List %" PRIu64 ", filtered %d", prefix,
         raw_count, n);
 }
 static void expect_children_set(kvspace_t *kv, const char *prefix, bool ex,

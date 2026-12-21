@@ -39,7 +39,7 @@ jobs:
             echo "include/kvspace 里有意外文件: $unexpected" >&2
             exit 1
           fi
-          for f in libkvspace.so libkvspace.so.2 libkvspace.so.2.0.0; do
+          for f in libkvspace.so libkvspace.so.3 libkvspace.so.3.0.0; do
             [ -e "build/$f" ] && cp -P "build/$f" "$d/lib/"
           done
           n=$(ls -1 "$d/lib" | wc -l)
@@ -47,7 +47,7 @@ jobs:
           test "$n" -eq 3
           for f in "$d"/lib/*; do
             case "$(basename "$f")" in
-              libkvspace.so|libkvspace.so.2|libkvspace.so.2.0.0) ;;
+              libkvspace.so|libkvspace.so.3|libkvspace.so.3.0.0) ;;
               *) echo "意外的库文件: $f" >&2; exit 1 ;;
             esac
           done

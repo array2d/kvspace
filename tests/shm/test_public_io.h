@@ -102,7 +102,7 @@ static int t_list(void *kv, const char *prefix, bool expand_ext, int resolve,
                   char ***out_names, int32_t *out_count) {
     (void)expand_ext;
     (void)resolve;
-    uint32_t length = 0, count = 0;
+    uint64_t length = 0, count = 0;
     uint64_t generation = 0;
     int status = kvspaceList(kv, prefix, NULL, 0, &length, &count, &generation);
     if (status == KVSPACE_MISSING || status == KVSPACE_NOT_INDEX) {

@@ -99,7 +99,7 @@ int main(void) {
         CHECK(kvspaceXvalueInProcessAddress(h) == base, "扩容后基址必须不变");
     }
     int64_t n = -1;
-    uint32_t m = 0;
+    uint64_t m = 0;
     CHECK(kvspaceRealloc(h, "/notindex", NULL, 1, 0, &off) ==
               KVSPACE_OK,
           "seed /notindex");
@@ -121,7 +121,7 @@ int main(void) {
           "listlen 三子项");
     CHECK(n == 3, "N 应为 3（实际 %lld）", (long long)n);
     CHECK(m == 6, "M 应为 6（实际 %u）", (unsigned)m);
-    uint32_t len = 0, cnt = 0;
+    uint64_t len = 0, cnt = 0;
     uint64_t gen = 0;
     CHECK(kvspaceList(h, "/d/", NULL, 0, &len, &cnt, &gen) ==
               KVSPACE_OK,"list NULL 探测");
@@ -145,7 +145,7 @@ int main(void) {
     CHECK(len == 13 && cnt == 3, "正常路径 len/cnt");
     {
         int seen_aa = 0, seen_bb = 0, seen_c = 0;
-        uint32_t p = 0;
+        uint64_t p = 0;
         while (p < len) {
             const char *name = buf + p;
             size_t l = strlen(name);
@@ -155,7 +155,7 @@ int main(void) {
                 seen_bb = 1;
             else if (strcmp(name, "c/") == 0)
                 seen_c = 1;
-            p += (uint32_t)l + 1;
+            p += (uint64_t)l + 1;
         }
         CHECK(seen_aa && seen_bb && seen_c,
               "list 缺少子项（aa=%d bb=%d c/= %d）", seen_aa, seen_bb, seen_c);
@@ -247,11 +247,11 @@ int main(void) {
         CHECK(kvspaceFree(h, "/gone/", NULL) == KVSPACE_OK,
               "free /gone/");
         int64_t gc = -1;
-        uint32_t gm = 99;
+        uint64_t gm = 99;
         CHECK(kvspaceListlen(h, "/gone/", &gc, &gm) ==
                   KVSPACE_MISSING,
               "不存在的索引 listlen 必须 MISSING（实际 n=%lld）", (long long)gc);
-        uint32_t glen = 77, gcnt = 77;
+        uint64_t glen = 77, gcnt = 77;
         uint64_t ggen = 0;
         CHECK(kvspaceList(h, "/gone/", NULL, 0, &glen, &gcnt, &ggen) == KVSPACE_MISSING,
               "不存在的索引 list 必须 MISSING");
@@ -267,8 +267,8 @@ int main(void) {
     {
         uint64_t x = 0;
         int64_t tc = -1;
-        uint32_t tm = 99;
-        uint32_t tl = 99, tn = 99;
+        uint64_t tm = 99;
+        uint64_t tl = 99, tn = 99;
         uint64_t tg = 0;
         CHECK(kvspaceListlen(h, "/never", &tc, &tm) ==
                   KVSPACE_MISSING,
@@ -293,7 +293,7 @@ int main(void) {
     {
         uint64_t y = 0;
         int64_t oc = -1;
-        uint32_t om = 0;
+        uint64_t om = 0;
         CHECK(kvspaceMkindex(h, "/only/child/") == KVSPACE_OK,
               "seed /only/child/");
         CHECK(kvspaceListlen(h, "/only/", &oc, &om) ==

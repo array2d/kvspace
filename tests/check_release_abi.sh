@@ -42,7 +42,7 @@ fi
 
 LIB_DIR="$RELEASE_DIR/lib"
 INC_DIR="$RELEASE_DIR/include/kvspace"
-SONAME_FILE="$LIB_DIR/libkvspace.so.2.0.0"
+SONAME_FILE="$LIB_DIR/libkvspace.so.3.0.0"
 
                                                   
  
@@ -88,7 +88,7 @@ if [ ! -d "$LIB_DIR" ]; then
 else
                                                               
     mapfile -t found < <(cd "$LIB_DIR" && ls -1 libkvspace.so* 2>/dev/null | sort)
-    expected=(libkvspace.so libkvspace.so.2 libkvspace.so.2.0.0)
+    expected=(libkvspace.so libkvspace.so.3 libkvspace.so.3.0.0)
     missing=(); extra=()
     for e in "${expected[@]}"; do
         printf '%s\n' "${found[@]}" | grep -qx -- "$e" || missing+=("$e")
@@ -149,10 +149,10 @@ else
         done < <(printf '%s\n' "${actual_syms[@]}")
 
         if [ ${#missing_syms[@]} -eq 0 ] && [ ${#extra_syms[@]} -eq 0 ] &&
-           [ ${#actual_syms[@]} -eq 17 ]; then
-            ok "导出 T 符号恰好 17 个，与 test_export_surface.c 的表逐个同名"
+           [ ${#actual_syms[@]} -eq 26 ]; then
+            ok "导出 T 符号恰好 26 个，与 test_export_surface.c 的表逐个同名"
         else
-            bad "导出符号集合不符（实际 ${#actual_syms[@]} 个，期望 17）"
+            bad "导出符号集合不符（实际 ${#actual_syms[@]} 个，期望 26）"
             [ ${#missing_syms[@]} -gt 0 ] && say "      库里缺少（${#missing_syms[@]}）：${missing_syms[*]}"
             [ ${#extra_syms[@]} -gt 0 ]   && say "      库里多出（${#extra_syms[@]}）：${extra_syms[*]}"
             failures=$((failures + 1))
@@ -235,7 +235,8 @@ PROBE
             echo 'static const void *const probe_table[] = {'
                                                             
                                         
-            grep -hoE '\bkvspace[A-Za-z0-9_]+ *\(' "$INC_DIR"/*.h |
+            cc -std=c11 -E -P -I "$RELEASE_DIR/include" "$INC_DIR"/*.h |
+                grep -oE '\bkvspace[A-Za-z0-9_]+ *\(' |
                 sed -E 's/ *\($//' | sort -u |
                 while IFS= read -r sym; do
                     echo "    (const void *)&$sym,"
