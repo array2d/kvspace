@@ -73,21 +73,26 @@ reallen）：**任何读写路径见到它都必须拒**——那是「写读双
 
 ### 统一的键参数
 
-所有接收键的存储操作都使用 `const kvspace_key_t *`。每个键自带格式和可选的 `anchor`。
-复制时源和目标可以采用不同格式、不同起点。只有分段表示使用段数，其他表示均使用字节数。
-输入格式按编号升序排列。
+所有接收键的操作都按 `key, length, anchor, format` 的顺序传入四个独立参数。
+`anchor` 为空时从根出发，有锚点时从该目录出发。复制操作先传源键的四个参数，
+再传目标键的四个参数，两端可以使用不同的格式和锚点。
 
-| 编号 | `format` | 有效字段 | 示例 |
+| 编号（升序） | `format` | `key` 指向 | `length` 单位 |
 |---:|---|---|---|
-| 1 | `KVSPACE_KEY_BINARY` | `data`、`length` | `06 2F` 表示整数 47 |
-| 2 | `KVSPACE_KEY_SEGMENTS` | `segments`、`count` | 直接引用分散的载荷 |
-| 3 | `KVSPACE_TEXT_LITERAL` | `text`、`length` | `/@uint8:47` 表示字面名字 |
-| 4 | `KVSPACE_TEXT_STRICT` | `text`、`length` | `/@uint8:47` 表示整数 47 |
+| 1 | `KVSPACE_KEY_BINARY` | 二进制编码 | 字节 |
+| 2 | `KVSPACE_KEY_SEGMENTS` | `kvspace_segment_t` 数组 | 段 |
+| 3 | `KVSPACE_TEXT_LITERAL` | 字面文本 | 字节 |
+| 4 | `KVSPACE_TEXT_STRICT` | 严格文本 | 字节 |
 
-未指定格式或格式未知时返回 `KVSPACE_INVALID`。格式描述整条路径的表示方式。
-每段的 `type` 独立描述字符串、布尔、整数或浮点等名字类型，允许同一路径混用。
-文本长度不计结尾零。C 调用可以写成 `kvspaceFree(store, KVSPACE_LITERAL("state", thread))`。
-C 和 C++ 均可用 `kvspaceLiteralKey(text, anchor)` 从以零结尾的字符串构造一个可复用的键。
+文本无需以零结尾，长度只包含路径本身。调用方须保证输入指针与格式匹配、长度在有效范围内。
+未知格式返回 `KVSPACE_INVALID`。路径格式由 `format` 指定，每段的 `type` 独立描述名字类型。
+同一段文本 `@uint32:3/` 在字面模式下表示字符串目录，在严格模式下表示编号为 3 的无符号整数目录。
+
+```c
+int find_stack(void *store, const kvspace_anchor_t *thread, uint64_t *offset) {
+    return kvspaceResolveOffset(store, "@uint32:3/", 10, thread, KVSPACE_TEXT_STRICT, offset);
+}
+```
 
 ### 分段路径
 
@@ -118,9 +123,7 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
         {&identifier, sizeof identifier, KVSPACE_UINT64, 1},
         {"state", 5, KVSPACE_STRING, 0}
     };
-    kvspace_key_t path = {.segments = parts, .count = 2, .anchor = threads,
-                          .format = KVSPACE_KEY_SEGMENTS};
-    return kvspaceRealloc(store, &path, 8, 0, offset);
+    return kvspaceRealloc(store, parts, 2, threads, KVSPACE_KEY_SEGMENTS, 8, 0, offset);
 }
 ```
 
@@ -139,7 +142,7 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 
 ### 二进制路径与文本转换
 
-`KVSPACE_KEY_BINARY` 保存连续字节的地址、长度和可选的锚点指针。字节中不保存指针、路径分隔符或
+二进制路径用连续字节表示，锚点单独传入。字节中不保存指针、路径分隔符或
 结尾零。无锚点时文本从根 `/` 开始，有锚点时只写相对后缀。零字节编码表示起点自身，
 对应根路径 `/` 或相对空串。相同后缀在不同起点下可以表示不同对象。
 
@@ -164,7 +167,7 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 - 严格文本的字符串按 UTF-8 原样书写。段首的 `@`、所有 `%`、ASCII 控制字节、删除字符
   和无法解码的字节必须使用大写 `%HH`。不允许多余转义、零字节、转义斜杠或空段。
 - `kvspaceKeyEncode` 将任意格式的键编码到连续缓冲。`kvspaceKeyDecode` 将二进制路径解码到调用方的段数组，
-  载荷直接引用原二进制缓冲，可供 `kvspaceListMembers`、复制和子树操作使用。两种转换都保留锚点。
+  载荷直接引用原二进制缓冲，可供 `kvspaceListMembers`、复制和子树操作使用。编码返回字节数，解码返回段数。使用转换结果时须再次传入原锚点。
   列举得到的每个成员是一条单段相对路径，不能把整份成员列表当作一条路径。
 - 输入与输出缓冲须分离，传空输出缓冲可探测所需容量。容量不足返回 `KVSPACE_CAPACITY`，
   并报告所需字节数或段数，不写部分结果。文本长度不计结尾零，输出容量需额外留一字节。
@@ -178,18 +181,17 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 int stack_directory(void *store, const kvspace_anchor_t *thread, kvspace_anchor_t *stack) {
     const char text[] = "@uint32:3/";
     uint8_t data[5];
-    kvspace_key_t key;
-    kvspace_key_t source = {.text = text, .length = sizeof text - 1, .anchor = thread,
-                            .format = KVSPACE_TEXT_STRICT};
-    int status = kvspaceKeyEncode(&source, data, sizeof data, &key);
-    return status ? status : kvspaceAnchorOf(store, &key, stack);
+    uint64_t length;
+    int status = kvspaceKeyEncode(text, sizeof text - 1, thread, KVSPACE_TEXT_STRICT,
+                                  data, sizeof data, &length);
+    return status ? status : kvspaceAnchorOf(store, data, length, thread, KVSPACE_KEY_BINARY, stack);
 }
 ```
 
 ## 公共二进制接口
 
-本分支使用 `libkvspace.so.4`。使用第 3 版接口的调用方需要更新声明并重新编译。
-查询、分配和释放的锚点移入键。旧的分段和二进制操作合并到统一入口。目录、复制及长度查询
+本分支使用 `libkvspace.so.4`。使用第 3 版接口或此前第 4 版开发快照的调用方需要更新声明并重新编译。
+旧的分段和二进制操作合并到统一入口。目录、复制及长度查询
 使用 `kvspaceMakeIndex`、`kvspaceDeleteTree`、`kvspaceCopy`、`kvspaceCopyTree` 和
 `kvspaceListLength`。本次接口统一保持共享文件布局不变。
 目录世代改变了共享节点的含义，当前库拒绝打开 v0.3.37 的旧存储。
@@ -197,7 +199,7 @@ int stack_directory(void *store, const kvspace_anchor_t *thread, kvspace_anchor_
 
 - 必填指针须有效。成功返回 `KVSPACE_OK`，错误码见 [kvspace.h](include/kvspace/kvspace.h)。
   查询偏移和重新分配在失败时清零偏移，签发锚点只在成功时写入结果。
-- 键的 `anchor` 为空时使用绝对路径，传锚点时使用相对后缀。空后缀表示目录自身。
+- 参数 `anchor` 为空时使用绝对路径，传锚点时使用相对后缀。空后缀表示目录自身。
   编译调用方时设置 `-DKVSPACE_WARN_UNANCHORED_KEY=1`，可提示静态确定从根开始的查询。GCC 需要开启优化以识别常量锚点。
 - 仅使用同一存储实例签发的原始锚点。`depth` 计入路径载荷及分隔字节，根为 1。
   目录绑定建立时从全库结构计数器取得非零 `epoch`，解绑时清零。每次相对操作在索引锁内校验

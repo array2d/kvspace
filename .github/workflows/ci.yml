@@ -29,10 +29,8 @@ jobs:
                 -c - -o /dev/null 2> "$RUNNER_TEMP/warnings" <<'SOURCE'
           #include <kvspace/kvspace.h>
           int probe(void *space, const kvspace_anchor_t *anchor, uint64_t *offset) {
-              const kvspace_key_t relative = kvspaceLiteralKey("member", anchor);
-              static const kvspace_key_t absolute = {{0}, {0}, 0, KVSPACE_KEY_BINARY};
-              int status = kvspaceResolveOffset(space, &relative, offset);
-              return status + kvspaceResolveOffset(space, &absolute, offset);
+              int status = kvspaceResolveOffset(space, "member", 6, anchor, KVSPACE_TEXT_LITERAL, offset);
+              return status + kvspaceResolveOffset(space, "/root/member", 12, 0, KVSPACE_TEXT_LITERAL, offset);
           }
           SOURCE
               cat "$RUNNER_TEMP/warnings"

@@ -272,13 +272,13 @@ static void expect_children(kvspace_t *kv, const char *prefix, bool ex,
   uint64_t raw_length = 0;
   uint64_t raw_count = 0;
   uint64_t generation = 0;
-  int rc = kvspaceListLength(kv, KVSPACE_LITERAL(prefix, NULL), &length, &max_name_length);
+  int rc = kvspaceListLength(kv, prefix, strlen(prefix), NULL, KVSPACE_TEXT_LITERAL, &length, &max_name_length);
   if (rc == KVSPACE_MISSING || rc == KVSPACE_NOT_INDEX) {
     rc = KVSPACE_OK;
     length = 0;
   }
   CHECK(rc == KVSPACE_OK,"%s ListLen", prefix);
-  int list_rc = kvspaceList(kv, KVSPACE_LITERAL(prefix, NULL), NULL, 0, &raw_length, &raw_count, &generation);
+  int list_rc = kvspaceList(kv, prefix, strlen(prefix), NULL, KVSPACE_TEXT_LITERAL, NULL, 0, &raw_length, &raw_count, &generation);
   if (list_rc == KVSPACE_MISSING || list_rc == KVSPACE_NOT_INDEX) {
     list_rc = KVSPACE_OK;
     raw_count = 0;

@@ -6,13 +6,18 @@
 #include <stdlib.h>
 #define SEPARATOR KVSPACE_DIR_INDEX_SUF[0]
 typedef struct {
-    kvspace_key_t path;
+    const kvspace_segment_t *segments;
+    uint64_t count;
+    const kvspace_anchor_t *anchor;
+} segment_path_t;
+typedef struct {
+    segment_path_t path;
     kvspace_segment_t local[8];
     uint8_t text[128];
     kvspace_segment_t *allocated_segments;
     uint8_t *allocated_text;
 } path_input_t;
-int open_path(path_input_t *input, const kvspace_key_t *key);
+int open_path(path_input_t *input, const void *key, uint64_t length, const kvspace_anchor_t *anchor, kvspace_key_format_t format);
 static inline void close_path(path_input_t *input) {
     if (input->allocated_segments)
         free(input->allocated_segments);

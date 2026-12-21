@@ -37,8 +37,8 @@ int main(void) {
         free(v);
     }
     kvspace_anchor_t anchor;
-    CHECK(!kvspaceMakeIndex(kv, KVSPACE_LITERAL("/a/", NULL)));
-    CHECK(!kvspaceAnchorOf(kv, KVSPACE_LITERAL("/a/", NULL), &anchor));
+    CHECK(!kvspaceMakeIndex(kv, "/a/", 3, NULL, KVSPACE_TEXT_LITERAL));
+    CHECK(!kvspaceAnchorOf(kv, "/a/", 3, NULL, KVSPACE_TEXT_LITERAL, &anchor));
     CHECK(anchor.node_offset && !(anchor.node_offset % 32));
     kvspaceClose(kv);
     printf("PASS art_alignment\n");
