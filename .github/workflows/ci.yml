@@ -56,6 +56,27 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/build"
           d=$(mktemp -d)
           export KVSPACE="shm://$d/smoke.shm"
-          ./cli/target/release/kvspace mkindex /d/
-          ./cli/target/release/kvspace list /
-          ./cli/target/release/kvspace tree /
+          tool=./cli/target/release/kvspace
+          thread=/vthread/@uint64:47
+          names=(3 @uint32:3 %40uint32:3 @bool:true @float32.e8m23:0x80000000 %FF%25)
+          for name in "${names[@]}"; do
+            "$tool" mkindex "$thread/$name/"
+          done
+          "$tool" list "$thread" > "$d/list"
+          test "$(wc -l < "$d/list")" -eq 6
+          for name in "${names[@]}"; do
+            grep -Fqx "$name/" < <(cut -f1 "$d/list")
+            "$tool" head "$thread/$name/" | grep -F 'bodylen=0'
+          done
+          "$tool" cp "$thread/3/" "$thread/@uint32:3"
+          "$tool" attr "$thread/@uint32:3" | grep -F '(no attr records)'
+          "$tool" cpdir /vthread/ /copy/
+          "$tool" tree /copy/ | grep -F '@uint64:47/'
+          if "$tool" del "$thread/3/" "$thread/@uint8:256/"; then exit 1; fi
+          "$tool" head "$thread/3/" | grep -F 'bodylen=0'
+          "$tool" del "$thread/@uint32:3"
+          "$tool" head "$thread/@uint32:3" | grep -F '(nil)'
+          "$tool" head "$thread/@uint32:3/" | grep -F 'bodylen=0'
+          "$tool" deltree "$thread/@uint32:3/"
+          "$tool" head "$thread/%40uint32:3/" | grep -F 'bodylen=0'
+          "$tool" head "$thread/@uint32:3/" | grep -F '(nil)'
