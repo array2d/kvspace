@@ -287,10 +287,16 @@ cmake -S . -B build-test -DBUILD_TESTING=ON
 cmake --build build-test -j && ctest --test-dir build-test
 ```
 
-**本仓不依赖 kvlang**：测试造值用 `tests/shm/test_wire.h` 里的本地 inline 拼 wire，
-不链 `libkvlang_xvalue.so`；CLI 只做存储子命令，也只链 `libkvspace`。所以上面两条
-命令都不需要外部路径参数。谁要构造带 langtype 的值，谁就是语言层的消费者——那是
-kvlang 仓的 `tutorial-c/` 与 `bindings/{py,rust}/`。
+## Rust 与 Python 绑定
+
+两个绑定都只链接本仓的 `libkvspace`。通过 `shm://` 地址连接已有存储，关闭连接保留数据。读取得到完整的 XValue 字节，写入时提供值体、属性字节和存储类型。属性含义由调用方定义。KVLang 的类型构造器和示例保留在 `array2d/kvlang`。
+
+在仓库根目录构建后运行绑定测试。
+
+```bash
+RUSTFLAGS="-Lnative=$PWD/build -C link-arg=-Wl,-rpath,$PWD/build" cargo test --locked --manifest-path bindings/rust/Cargo.toml
+PYTHONPATH=bindings/py python3 bindings/py/tests/test_wire.py
+```
 
 ## Install
 
@@ -312,10 +318,8 @@ src/kvspace_xvalue_internal.c      # 值头写入和释放分配
 src/kvspace_recovery.c             # 跨进程读写同步和进程失效检测
 src/xvalue_head.c                  # 字节层实现
 src/const.c                        # 存储常量查找表
+bindings/py/
+bindings/rust/
 cli/                               # kvspace CLI（Cargo）——只做存储子命令
 tests/                             # 存储契约 + 字节层
 ```
-
-**不在本仓**（语言层示例与绑定都在 kvlang）：`tutorial-c/`、`py/`、`rust/`。
-它们要用 wire 构造器与 langtype 访问器，属语言层；留在这里就是 kvspace 依赖
-kvlang，方向反了。见 `array2d/kvlang/tutorial-c/`、`kvlang/bindings/{py,rust}/`。

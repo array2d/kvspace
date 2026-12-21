@@ -1,0 +1,7 @@
+[package]
+name = "kvspace"
+version = "0.1.0"
+edition = "2021"
+description = "Rust bindings for KVSpace typed keys"
+links = "kvspace"
+build = "build.rs"

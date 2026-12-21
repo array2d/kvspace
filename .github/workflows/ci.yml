@@ -39,6 +39,12 @@ jobs:
           done
       - name: 构建产物
         run: cmake --build build -j"$(nproc)"
+      - name: Rust bindings
+        run: |
+          export RUSTFLAGS="-Lnative=$PWD/build -C link-arg=-Wl,-rpath,$PWD/build"
+          cargo test --locked --manifest-path bindings/rust/Cargo.toml
+      - name: Python bindings
+        run: PYTHONPATH=bindings/py python3 bindings/py/tests/test_wire.py
       - name: 单元测试
         run: ctest --test-dir build --output-on-failure
                                                 
