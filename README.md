@@ -137,8 +137,31 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 `kvspace_listing_t`，按返回的 `count` 和 `bytes` 分配 `members` 数组和 `data` 字节区，
 填写 `member_capacity` 和 `data_capacity` 后再次调用。若期间目录变大，容量不足返回
 `KVSPACE_CAPACITY` 并给出新的需求量。返回的段只引用调用方的字节区，可以直接用于相对查询。
-`maximum` 是最长载荷的字节数。文本列举和命令行工具只处理字符串成员，遇到标量成员返回
-`KVSPACE_INVALID`，请使用类型化列举。
+`maximum` 是最长载荷的字节数。C 接口 `kvspaceList` 和 `kvspaceListLength` 只处理字符串成员，
+遇到标量返回 `KVSPACE_INVALID`。命令行使用 `kvspaceListMembers`，支持混合类型目录。
+
+### 命令行路径
+
+所有命令都按严格文本解释路径。**从 v0.3.38 升级时请先检查删除和复制脚本**。
+旧命令行会把 `@uint32:3` 当成字面名字。现在它表示无符号 32 位整数 3，
+要操作原来的字符串请写 `%40uint32:3`。普通字符串 `3` 仍是字符串，字面百分号写作 `%25`。
+遇到不规范的类型或转义，命令以非零状态退出。
+
+在已设置 `KVSPACE` 的测试库里可以创建三个同级目录。
+
+```sh
+thread=/vthread/@uint64:47
+kvspace mkindex "$thread/3/"
+kvspace mkindex "$thread/@uint32:3/"
+kvspace mkindex "$thread/%40uint32:3/"
+kvspace list "$thread/"
+kvspace tree /vthread/
+kvspace head "$thread/@uint32:3/"
+```
+
+`list` 和 `ls` 的第一列是可直接拼回原目录的相对名字，保留目录尾斜杠。
+`tree` 使用相同的名字编码和后端顺序。遍历复用最近的目录锚点，隐式目录沿用父路径。
+`head` 和列举只读取值头。`attr` 另读属性区。访问期间，调用方仍需协调其他进程的值修改和释放。
 
 ### 二进制路径与文本转换
 
