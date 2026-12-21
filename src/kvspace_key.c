@@ -123,6 +123,11 @@ static int grow_table(kvspace_t *store, key_node_t *parent) {
         index_child(store, parent, node_at(store, number));
     return KVSPACE_OK;
 }
+static bool equal_member(const void *left, const void *right, size_t length) {
+    if (length == sizeof(uint64_t))
+        return !memcmp(left, right, sizeof(uint64_t));
+    return !memcmp(left, right, length);
+}
 static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_segment_t *segment,
                           bool create, const key_node_t *source) {
     uint64_t depth = parent->depth + segment->length + 1;
@@ -133,7 +138,7 @@ static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_se
     while (number) {
         key_node_t *child = node_at(store, number);
         if (child->depth == depth && child->type == segment->type && (!compare_hash || child->hash == hash) &&
-            (shared ? child->name.string == shared : !memcmp(name_bytes(store, child), segment->data, segment->length)))
+            (shared ? child->name.string == shared : equal_member(name_bytes(store, child), segment->data, segment->length)))
             return child;
         number = parent->buckets ? child->collision : child->next;
     }
