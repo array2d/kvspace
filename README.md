@@ -19,15 +19,43 @@ kvspace 是存储层，它不认识 langtype 这个词；把语言概念写进�
 一条 XValue wire 对 kvspace 只是**字节**：
 
 ```
-[bodylen:u64 LE@0][attrslen:u16 LE@8][padding:6@10-15]
+[bodylen:u64 LE@0][attrslen:u16 LE@8][storage:u8@10][padding:5@11-15]
 [body @16..16+bodylen][attr @16+bodylen..]
 
 record = [tag:u8][len:u16 LE][data]；attr 区无长度前缀（长度只在 head 里）
 ```
 
+值头固定为 16 字节。偏移 11–15 必须全零。`storage` 的取值按编码升序列出。
+
+| 编码 | C 常量 | body 内容 |
+|---:|---|---|
+| 0 | `KVSPACE_STORAGE_INLINE` | 直接存放的原始数据 |
+| 1 | `KVSPACE_STORAGE_REGISTER` | 寄存器句柄，预留 |
+| 2 | `KVSPACE_STORAGE_CHIP_CACHE` | 芯片缓存句柄，预留 |
+| 3 | `KVSPACE_STORAGE_DEVICE_MEMORY` | 显存句柄 |
+| 4 | `KVSPACE_STORAGE_HOST_MEMORY` | 主机内存句柄 |
+| 5 | `KVSPACE_STORAGE_LOCAL` | 本地存储句柄 |
+| 6 | `KVSPACE_STORAGE_NETWORK` | 网络存储句柄 |
+
+`bodylen` 始终是 body 实际占用的字节数。显存句柄可以是 96 字节，此时
+`storage=3`、`bodylen=96`，语言层可写入 `attr.langtype=[96]uint8`。
+句柄协议决定显存大小和打开方式。调用方选择具体平台，负责打开、撤销、回收和读者协调。
+
+每次成功的 `kvspaceRealloc` 都重写整个值头，将 `storage` 重置为 0，包括原地覆盖和迁移。
+新分配的 body 和属性区清零。原地复用时调用方需重新填写有效内容。
+调用方在独占写入期间填写完整句柄和属性，调用
+`kvspaceXvalueHeadSetStorage(head, KVSPACE_STORAGE_DEVICE_MEMORY)`，检查返回值为 0 后再允许读者访问。
+该操作只设置介质字段。发布时序由调用方同步。`kvspaceXvalueHeadStorage(head)` 返回介质编码。
+非法编码或保留字节非零时读取返回 -1，总长度返回 0。设置非法编码或保留字节非零时写入返回 -1。
+`kvspaceXvalueSetAttr` 保留介质。`kvspaceCopy` 和 `kvspaceCopyTree` 复制完整记录，外部资源的所有权保持不变。
+
+**联调请使用独立的新存储路径和配套的新库，保留原有存储和常驻进程。**
+v0.3.38 的值头校验会拒绝非零 `storage`。只读取偏移或裸字节的旧程序也无法识别句柄。
+新版 `kvspace head`、`list` 和 `tree` 在显示值长度时一并输出 `storage`。
+
 `tag 1` 在这里只是一个编号，内容对存储层不透明。唯一的例外是 tag 2（已退役的
 reallen）：**任何读写路径见到它都必须拒**——那是「写读双方对格式理解不一致」的证据，
-属线格式契约而非语言语义。见 `kvspace_xvalue.h` 的 `GetAttr`/`SetAttr` 注释。
+属线格式契约而非语言语义。
 
 ## 常量
 

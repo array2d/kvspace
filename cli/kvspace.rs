@@ -41,6 +41,7 @@ const KVSPACE_KEY_SEGMENTS: c_int = 2;
 const KVSPACE_TEXT_STRICT: c_int = 4;
 
 const KVSPACE_XVALUE_HEAD_LEN: usize = 16;
+const KVSPACE_STORAGE_NETWORK: u8 = 6;
 
 const KVSPACE_MISSING: c_int = -2;
 const KVSPACE_INVALID: c_int = -22;
@@ -118,7 +119,7 @@ struct RawHead {
     body_len: u64,
     attrs_len: u16,
     total: u64,
-    padding_zero: bool,
+    storage: u8,
 }
 
 fn hex(data: &[u8]) -> String {
@@ -149,11 +150,15 @@ fn head(store: *mut c_void, key: *const c_void, length: u64, anchor: *const Kvsp
     };
     let body_len = u64::from_le_bytes(bytes[..8].try_into().unwrap());
     let attrs_len = u16::from_le_bytes(bytes[8..10].try_into().unwrap());
-    Some(RawHead {
-        offset, body_len, attrs_len,
-        total: KVSPACE_XVALUE_HEAD_LEN as u64 + body_len + attrs_len as u64,
-        padding_zero: bytes[10..].iter().all(|byte| *byte == 0),
-    })
+    let storage = bytes[10];
+    if storage > KVSPACE_STORAGE_NETWORK || bytes[11..] != [0; 5] {
+        fatal(&format!("值头的存储介质或保留字节无效，offset={offset} storage={storage}"));
+    }
+    let metadata = KVSPACE_XVALUE_HEAD_LEN as u64 + attrs_len as u64;
+    if body_len > i32::MAX as u64 - metadata {
+        fatal(&format!("值头的记录长度无效，offset={offset}"));
+    }
+    Some(RawHead { offset, body_len, attrs_len, total: metadata + body_len, storage })
 }
 
 fn print_attributes(store: *mut c_void, key: &str, value: RawHead) {
@@ -301,7 +306,10 @@ fn walk(store: *mut c_void, prefix: &str, recursive: bool) {
             continue;
         }
         match head(store, suffix.as_ptr().cast(), suffix.len() as u64, directory.origin.pointer(), KVSPACE_KEY_SEGMENTS) {
-            Some(value) => println!("{indent}{branch}{name}\tbodylen={}\tattrslen={}", value.body_len, value.attrs_len),
+            Some(value) => println!(
+                "{indent}{branch}{name}\tbodylen={}\tattrslen={}\tstorage={}",
+                value.body_len, value.attrs_len, value.storage
+            ),
             None => println!("{indent}{branch}{name}"),
         }
         path.pop();
@@ -347,8 +355,8 @@ fn main() {
                     None => println!("{key}\t(nil)"),
                     Some(value) if command == "attr" => print_attributes(store, key, value),
                     Some(value) => println!(
-                        "{key}\tbodylen={}\tattrslen={}\ttotal={}\tpadding={}",
-                        value.body_len, value.attrs_len, value.total, if value.padding_zero { "zero" } else { "NONZERO" }
+                        "{key}\tbodylen={}\tattrslen={}\ttotal={}\tstorage={}",
+                        value.body_len, value.attrs_len, value.total, value.storage
                     ),
                 }
             }

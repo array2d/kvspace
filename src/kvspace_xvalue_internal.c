@@ -19,11 +19,11 @@ void release_value_allocation(kvspace_t *store, uint64_t offset) {
 #endif
     nestedslotboxmalloc_free(store->region_header.base, offset);
 }
-void storage_write_head(uint8_t *destination, uint64_t body_length,
-                               uint64_t attribute_length) {
-    kvspaceXvalueHead header;
-    memset(&header, 0, sizeof header);
-    kvspaceXvalueHeadSetLen(&header, body_length);
-    kvspaceXvalueHeadSetAttrsLen(&header, (uint16_t)attribute_length);
+void storage_write_head(uint8_t *destination, uint64_t body_length, uint64_t attribute_length) {
+    const kvspaceXvalueHead header = {
+        .bodylen = body_length,
+        .attrslen = (uint16_t)attribute_length,
+        .storage = KVSPACE_STORAGE_INLINE,
+    };
     memcpy(destination, &header, sizeof header);
 }

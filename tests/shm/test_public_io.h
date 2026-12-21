@@ -23,9 +23,11 @@ static void t_close(void *kv) {
 }
 static int t_set_wire(void *kv, const char *key, const uint8_t *wire,
                       int32_t len) {
-    if (!wire || len < KVSPACE_XVALUE_HEAD_LEN)
+    if (!wire || len < (int32_t)KVSPACE_XVALUE_HEAD_LEN)
         return -1;
     const kvspaceXvalueHead *head = (const kvspaceXvalueHead *)(const void *)wire;
+    if (kvspaceXvalueHeadTotalLen(head) != (uint64_t)len)
+        return -1;
     uint64_t body = kvspaceXvalueHeadLen(head);
     uint64_t attrs = kvspaceXvalueHeadAttrsLen(head);
     uint64_t off = 0;
@@ -34,11 +36,7 @@ static int t_set_wire(void *kv, const char *key, const uint8_t *wire,
     uint8_t *base = kvspaceXvalueInProcessAddress(kv);
     if (!base)
         return -1;
-    memcpy(base + off + KVSPACE_XVALUE_HEAD_LEN,
-           wire + KVSPACE_XVALUE_HEAD_LEN, body);
-    if (attrs)
-        memcpy(base + off + KVSPACE_XVALUE_HEAD_LEN + body,
-               wire + KVSPACE_XVALUE_HEAD_LEN + body, attrs);
+    memcpy(base + off, wire, (size_t)len);
     return 0;
 }
 static uint8_t *t_get_wire_depth(void *kv, const char *key, int resolve,

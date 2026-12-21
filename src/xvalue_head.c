@@ -47,7 +47,7 @@ KVSPACE_PUBLIC int kvspaceXvalueSetAttr(uint8_t *wire, uint64_t wire_capacity, u
                           uint64_t *out_new_length) {
     if (out_new_length)
         *out_new_length = 0;
-    if (!wire || !out_new_length || !tag_is_writable(tag))
+    if (!wire || wire_capacity < KVSPACE_XVALUE_HEAD_LEN || !out_new_length || !tag_is_writable(tag))
         return -1;
     if (length != 0 && !data)
         return -1;

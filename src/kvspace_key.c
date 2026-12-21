@@ -286,6 +286,8 @@ static int resize_value(kvspace_t *store, key_node_t *node, bool directory, uint
 static uint64_t duplicate_value(kvspace_t *store, uint64_t offset) {
     const uint8_t *source = store->region_data.base + offset;
     size_t size = kvspaceXvalueHeadTotalLen((const kvspaceXvalueHead *)source);
+    if (!size || size > nestedslotboxmalloc_allocated_size(store->region_header.base, offset))
+        return UNBOUND;
     uint64_t copy = nestedslotboxmalloc_allocate(store->region_header.base, size);
     if (copy != UNBOUND)
         memcpy(store->region_data.base + copy, source, size);

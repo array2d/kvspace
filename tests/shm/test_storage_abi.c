@@ -1,4 +1,5 @@
 #include <kvspace/kvspace.h>
+#include <kvspace/kvspace_xvalue.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,13 +87,9 @@ int main(void) {
         CHECK(bodylen == 8, "head bodylen 应为 8（实际 %llu）",
               (unsigned long long)bodylen);
         CHECK(wire[8] == 0 && wire[9] == 0, "attrslen 应为 0");
-        {
-            int zero = 1;
-            for (int i = 10; i < 16; i++)
-                if (wire[i] != 0)
-                    zero = 0;
-            CHECK(zero, "padding 必须全零");
-        }
+        CHECK(wire[10] == KVSPACE_STORAGE_INLINE, "新值必须直接存放数据");
+        for (int index = 11; index < 16; ++index)
+            CHECK(wire[index] == 0, "padding 必须全零");
         CHECK(wire[16] == 0 && wire[23] == 0, "新建 body 必须清零");
         uint64_t big_offset = 0;
         CHECK(kvspaceRealloc(h, "/base/grow", 10, NULL, KVSPACE_TEXT_LITERAL, 1u << 20, 0, &big_offset) == KVSPACE_OK,"realloc 大块触发扩容");
