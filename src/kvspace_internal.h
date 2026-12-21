@@ -9,11 +9,9 @@
 #include <stdint.h>
 #include <string.h>
 typedef struct kvspace kvspace_t;
-#define KVSPACE_MAGIC "kvspace-values"
-#define ADAPTIVE_RADIX_TREE_PREFIX_MAX 10
-#define ADAPTIVE_RADIX_TREE_BLOCK_SIZE 104
-#define ADAPTIVE_RADIX_TREE_SLAB_INITIAL (64UL * 1024 * 1024)
-#define ADAPTIVE_RADIX_TREE_RESERVE (1ULL << 36)
+#define KVSPACE_MAGIC "kvspace-directory"
+#define KEY_REGION_SLAB_INITIAL (64UL * 1024 * 1024)
+#define KEY_REGION_RESERVE (1ULL << 36)
 #define VALUE_REGION_SIZE (1ULL << 39)
 #define MINIMUM_HOLE_PUNCH_SIZE (64UL * 1024)
 #define RECOVERY_SLOT_COUNT 64
@@ -21,6 +19,7 @@ typedef struct {
     uint32_t process_id;
     uint32_t claim_id;
     uint64_t start_time;
+    uint64_t readers;
 } recovery_slot_t;
 #define MAXIMUM_WRITE_CLAIM ((1u << 30) - 1u)
 #define WRITE_LOCK_STATE(metadata) ((uint32_t)((metadata) & 3u))
@@ -28,20 +27,16 @@ typedef struct {
 #define WRITE_LOCK_MAKE(state,claim_id) ((((uint32_t)(claim_id)) << 2) | (uint32_t)(state))
 typedef struct {
     char magic[sizeof(KVSPACE_MAGIC)];
-    uint64_t adaptive_radix_tree_slab_size, allocator_head_size, value_region_size;
-    uint64_t index_units_used;
-    int32_t adaptive_radix_tree_root;
+    uint64_t key_region_size, allocator_head_size, value_region_size;
+    uint64_t used;
+    uint32_t free_nodes, free_names[37], free_tables[32];
+    uint32_t name_root, free_name_branches[4];
     uint32_t write_lock;
-    uint64_t structure_epoch;
     uint64_t list_generation;
-    uint32_t claim_sequence;
+    uint32_t claim_sequence, slot_limit;
     recovery_slot_t slots[RECOVERY_SLOT_COUNT];
 } kvspace_header_t;
-#define ADAPTIVE_RADIX_TREE_OFFSET sizeof(kvspace_header_t)
-#define INDEX_UNIT_BYTES 112ULL
-#define INDEX_FIRST_OFFSET 8ULL
-_Static_assert(ADAPTIVE_RADIX_TREE_RESERVE / INDEX_UNIT_BYTES <= INT32_MAX, "index exceeds node number range");
-_Static_assert(INDEX_UNIT_BYTES >= ADAPTIVE_RADIX_TREE_BLOCK_SIZE, "small nodes must fit one unit");
+#define KEY_REGION_OFFSET ((sizeof(kvspace_header_t) + 127u) & ~(size_t)127u)
 typedef struct {
     int file_descriptor;
     uint8_t *base;
@@ -49,7 +44,7 @@ typedef struct {
     size_t reserve;
 } shared_memory_region_t;
 struct kvspace {
-    shared_memory_region_t region_adaptive_radix_tree, region_header, region_data;
+    shared_memory_region_t region_keys, region_header, region_data;
     kvspace_header_t *header;
     int recovery_slot;
     uint32_t process_id;
@@ -57,7 +52,7 @@ struct kvspace {
     pthread_mutex_t local_write_lock;
     pthread_mutex_t map_lock;
     uint32_t locks_initialized;
-    uint8_t *adaptive_radix_tree_data;
+    uint8_t *keys;
 };
 static inline void kvspace_cpu_relax(void) {
 #if defined(__x86_64__) || defined(__i386__)

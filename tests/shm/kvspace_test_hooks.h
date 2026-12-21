@@ -6,9 +6,7 @@
 #include <stdint.h>
 typedef struct kvspace kvspace_t;
 #ifdef RECOVERY_TEST_HOOKS
+uint32_t kvspaceTestNameReferences(void *handle, const char *text);
 void kvspaceTestSetDataSize(size_t data_size);
-int64_t kvspaceTestArtAlignCheck(kvspace_t *store);
-int kvspaceTestArtWalkFromNode(kvspace_t *store, uint64_t node_offset, const char *suffix,
-                               uint64_t *out_value_offset, int *out_start_moved);
 #endif
 #endif

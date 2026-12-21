@@ -6,9 +6,11 @@ use std::process::exit;
 struct KvspaceAnchor {
     node_offset: u64,
     epoch: u64,
-    depth: u32,
+    depth: u64,
     flags: u32,
 }
+
+const KVSPACE_TEXT_LITERAL: c_int = 3;
 
 const KVSPACE_XVALUE_HEAD_LEN: usize = 16;
 
@@ -23,49 +25,36 @@ extern "C" {
 
     fn kvspaceResolveOffset(
         h: *mut c_void,
-        key: *const c_char,
-        anchor: *const KvspaceAnchor,
+        key: *const u8, length: u64, anchor: *const KvspaceAnchor, format: c_int,
         out_value_offset: *mut u64,
     ) -> c_int;
-    fn kvspaceFree(h: *mut c_void, key: *const c_char, anchor: *const KvspaceAnchor) -> c_int;
+    fn kvspaceFree(h: *mut c_void, key: *const u8, length: u64, anchor: *const KvspaceAnchor, format: c_int) -> c_int;
 
-    fn kvspaceCp(
+    fn kvspaceCopy(
         h: *mut c_void,
-        old_key: *const c_char,
-        new_key: *const c_char,
+        old_key: *const u8, old_length: u64, old_anchor: *const KvspaceAnchor, old_format: c_int,
+        new_key: *const u8, new_length: u64, new_anchor: *const KvspaceAnchor, new_format: c_int,
     ) -> c_int;
 
-    fn kvspaceMkindex(h: *mut c_void, key: *const c_char) -> c_int;
-    fn kvspaceDeltree(h: *mut c_void, key: *const c_char) -> c_int;
+    fn kvspaceMakeIndex(h: *mut c_void, key: *const u8, length: u64, anchor: *const KvspaceAnchor, format: c_int) -> c_int;
+    fn kvspaceDeleteTree(h: *mut c_void, key: *const u8, length: u64, anchor: *const KvspaceAnchor, format: c_int) -> c_int;
 
-    fn kvspaceCpdir(
+    fn kvspaceCopyTree(
         h: *mut c_void,
-        source_key: *const c_char,
-        destination_key: *const c_char,
-    ) -> c_int;
-
-    fn kvspaceListlen(
-        h: *mut c_void,
-        key: *const c_char,
-        out_count: *mut i64,
-        out_max_name_length: *mut u32,
+        source_key: *const u8, source_length: u64, source_anchor: *const KvspaceAnchor, source_format: c_int,
+        destination_key: *const u8, destination_length: u64, destination_anchor: *const KvspaceAnchor, destination_format: c_int,
     ) -> c_int;
 
     fn kvspaceList(
         h: *mut c_void,
-        key: *const c_char,
+        key: *const u8, length: u64, anchor: *const KvspaceAnchor, format: c_int,
         out_names: *mut c_char,
-        out_capacity: u32,
-        out_length: *mut u32,
-        out_count: *mut u32,
+        out_capacity: u64,
+        out_length: *mut u64,
+        out_count: *mut u64,
         out_generation: *mut u64,
     ) -> c_int;
 
-}
-
-fn cs(s: &str) -> *const c_char {
-
-    std::ffi::CString::new(s).unwrap().into_raw() as *const c_char
 }
 
 fn default_dsn() -> String {
@@ -98,7 +87,7 @@ fn resolve_view<'a>(kv: *mut c_void, key: &str) -> Option<&'a [u8]> {
     }
     let mut offset: u64 = 0;
     let rc = unsafe {
-        kvspaceResolveOffset(kv, cs(key), std::ptr::null(), &mut offset)
+        kvspaceResolveOffset(kv, key.as_ptr(), key.len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL, &mut offset)
     };
     if rc != 0 {
         return None;
@@ -177,42 +166,28 @@ fn dir_form(prefix: &str) -> String {
 }
 
 fn list_names(kv: *mut c_void, prefix: &str) -> Vec<String> {
-    let p = cs(&dir_form(prefix));
-    let mut count: i64 = 0;
-    let mut max_len: u32 = 0;
-    let rc = unsafe {
-        kvspaceListlen(kv, p, &mut count, &mut max_len)
+    let name = dir_form(prefix);
+    let mut length = 0;
+    let status = unsafe {
+        kvspaceList(kv, name.as_ptr(), name.len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL, std::ptr::null_mut(), 0, &mut length,
+                    std::ptr::null_mut(), std::ptr::null_mut())
     };
-    if rc != 0 || count <= 0 {
+    if status == KVSPACE_MISSING {
         return Vec::new();
     }
-
-    let cap = (count as usize)
-        .saturating_mul(max_len as usize + 1)
-        .min(u32::MAX as usize) as u32;
-    if cap == 0 {
-        return Vec::new();
+    if status != 0 {
+        fail_op(status, "list");
     }
-    let mut buf = vec![0u8; cap as usize];
-    let mut length: u32 = 0;
-    let mut out_count: u32 = 0;
-    let mut generation: u64 = 0;
-    let rc = unsafe {
-        kvspaceList(
-            kv,
-            p,
-            buf.as_mut_ptr() as *mut c_char,
-            cap,
-            &mut length,
-            &mut out_count,
-            &mut generation,
-        )
+    let mut names = vec![0u8; length as usize];
+    let status = unsafe {
+        kvspaceList(kv, name.as_ptr(), name.len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL, names.as_mut_ptr().cast(), length, &mut length,
+                    std::ptr::null_mut(), std::ptr::null_mut())
     };
-    if rc != 0 {
-        fail_op(rc, "list");
+    if status != 0 {
+        fail_op(status, "list");
     }
-    buf.truncate(length as usize);
-    buf.split(|b| *b == 0)
+    names.truncate(length as usize);
+    names.split(|b| *b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect()
@@ -274,7 +249,7 @@ fn main() {
         return;
     }
 
-    let kv = unsafe { kvspaceConnect(cs(&dsn)) };
+    let kv = unsafe { kvspaceConnect(std::ffi::CString::new(dsn.as_str()).unwrap().as_ptr()) };
     if kv.is_null() {
 
         fatalf(&format!(
@@ -338,7 +313,7 @@ fn main() {
             }
 
             for k in tail {
-                let rc = unsafe { kvspaceFree(kv, cs(k), std::ptr::null()) };
+                let rc = unsafe { kvspaceFree(kv, k.as_ptr(), k.len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL) };
                 if rc != 0 && rc != KVSPACE_MISSING {
                     fail_op(rc, &format!("del {}", k));
                 }
@@ -348,7 +323,7 @@ fn main() {
             let p = tail
                 .first()
                 .unwrap_or_else(|| fatalf("usage: kvspace deltree <prefix>"));
-            let rc = unsafe { kvspaceDeltree(kv, cs(p)) };
+            let rc = unsafe { kvspaceDeleteTree(kv, p.as_ptr(), p.len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL) };
             if rc != 0 {
                 fail_op(rc, "deltree");
             }
@@ -358,7 +333,9 @@ fn main() {
                 fatalf("usage: kvspace cp <src> <dst>");
             }
             let rc = unsafe {
-                kvspaceCp(kv, cs(&tail[0]), cs(&tail[1]))
+                kvspaceCopy(kv,
+                    tail[0].as_ptr(), tail[0].len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL,
+                    tail[1].as_ptr(), tail[1].len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL)
             };
             if rc != 0 {
                 fail_op(rc, "cp");
@@ -369,7 +346,9 @@ fn main() {
                 fatalf("usage: kvspace cpdir <src> <dst>");
             }
             let rc = unsafe {
-                kvspaceCpdir(kv, cs(&tail[0]), cs(&tail[1]))
+                kvspaceCopyTree(kv,
+                    tail[0].as_ptr(), tail[0].len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL,
+                    tail[1].as_ptr(), tail[1].len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL)
             };
             if rc != 0 {
                 fail_op(rc, "cpdir");
@@ -384,7 +363,7 @@ fn main() {
             }
 
             let p = dir_form(p);
-            let rc = unsafe { kvspaceMkindex(kv, cs(&p)) };
+            let rc = unsafe { kvspaceMakeIndex(kv, p.as_ptr(), p.len() as u64, std::ptr::null(), KVSPACE_TEXT_LITERAL) };
             if rc != 0 {
                 fail_op(rc, "mkindex");
             }
@@ -392,7 +371,7 @@ fn main() {
         "clear" => {
 
             eprintln!("warning: clear 删除整个 kvspace（等价 deltree /），不可恢复");
-            let rc = unsafe { kvspaceDeltree(kv, cs("/")) };
+            let rc = unsafe { kvspaceDeleteTree(kv, b"/".as_ptr(), 1, std::ptr::null(), KVSPACE_TEXT_LITERAL) };
             if rc != 0 {
                 fail_op(rc, "clear");
             }
@@ -404,7 +383,7 @@ fn main() {
         "tree" => {
             let p = parse_walk_args(tail);
             println!("{}", p);
-            fprint_tree(kv, &p, "");
+            fprint_tree(kv, &p);
         }
         other => {
             eprintln!("unknown subcommand: {}", other);
@@ -428,26 +407,36 @@ fn fprint_list(kv: *mut c_void, prefix: &str) {
     }
 }
 
-fn fprint_tree(kv: *mut c_void, prefix: &str, indent: &str) {
-
-    let children = list_names(kv, prefix);
-    let n = children.len();
-    for (i, c) in children.iter().enumerate() {
-        let full = join_path(prefix, c);
-        let last = i == n - 1;
-        let branch = if last { "└── " } else { "├── " };
-        let next_indent = format!("{}{}", indent, if last { "    " } else { "│   " });
-        if c.ends_with('/') {
-            println!("{}{}{}", indent, branch, c);
-            fprint_tree(kv, &full, &next_indent);
-        } else {
-            match raw_head(&get(kv, &full)) {
-                Some(h) => println!(
-                    "{}{}{}\tbodylen={}\tattrslen={}",
-                    indent, branch, c, h.body_len, h.attrs_len
-                ),
-                None => println!("{}{}{}", indent, branch, c),
+fn fprint_tree(kv: *mut c_void, prefix: &str) {
+    let mut pending = Vec::new();
+    let mut directory = prefix.to_owned();
+    let mut indent = String::new();
+    let mut children = list_names(kv, &directory).into_iter();
+    loop {
+        if let Some(child) = children.next() {
+            let last = children.len() == 0;
+            let branch = if last { "└── " } else { "├── " };
+            let full = join_path(&directory, &child);
+            if child.ends_with('/') {
+                println!("{}{}{}", indent, branch, child);
+                pending.push((directory, children));
+                directory = full;
+                indent.push_str(if last { "    " } else { "│   " });
+                children = list_names(kv, &directory).into_iter();
+            } else {
+                match raw_head(&get(kv, &full)) {
+                    Some(head) => println!("{}{}{}\tbodylen={}\tattrslen={}",
+                        indent, branch, child, head.body_len, head.attrs_len),
+                    None => println!("{}{}{}", indent, branch, child),
+                }
             }
+        } else if let Some(parent) = pending.pop() {
+            (directory, children) = parent;
+            for _ in 0..4 {
+                indent.pop();
+            }
+        } else {
+            break;
         }
     }
 }

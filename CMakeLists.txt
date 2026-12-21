@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(kvspace VERSION 2.0.0 LANGUAGES C)
+project(kvspace VERSION 4.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -15,6 +15,8 @@ add_library(kvspace SHARED
     src/kvspace.c
     src/kvspace_recovery.c
     src/kvspace_key.c
+    src/kvspace_path_encoding.c
+    src/kvspace_name_tree.c
     src/kvspace_xvalue_internal.c
     src/xvalue_head.c
     src/const.c)

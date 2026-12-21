@@ -113,12 +113,6 @@ static bool recovery_claim_alive(kvspace_t *store, uint32_t claim) {
     }
     return false;
 }
-static void repair_odd_structure_epoch(kvspace_t *store) {
-    uint64_t epoch = __atomic_load_n(&store->header->structure_epoch, __ATOMIC_ACQUIRE);
-    if (epoch & 1ull)
-        (void)__atomic_compare_exchange_n(&store->header->structure_epoch, &epoch, epoch + 1ull,
-                                          false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
 void recovery_repair_dead_writer(kvspace_t *store) {
     uint32_t current = __atomic_load_n(&store->header->write_lock, __ATOMIC_ACQUIRE);
     if (current == WRITE_LOCK_FREE)
@@ -167,7 +161,6 @@ int store_write_lock(kvspace_t *store) {
         if (!recovery_claim_alive(store, holder)) {
             if (__atomic_compare_exchange_n(&store->header->write_lock, &current, desired,
                                             false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                repair_odd_structure_epoch(store);
                 return 0;
             }
             continue;
@@ -199,8 +192,11 @@ int recovery_register_claim(kvspace_t *store) {
             continue;
         uint64_t start_time = 0;
         recovery_process_start_time(store->process_id, &start_time);
+        __atomic_store_n(&slot->readers, 0, __ATOMIC_SEQ_CST);
         __atomic_store_n(&slot->process_id, store->process_id, __ATOMIC_RELEASE);
         __atomic_store_n(&slot->start_time, start_time, __ATOMIC_RELEASE);
+        if ((uint32_t)index == __atomic_load_n(&header->slot_limit, __ATOMIC_RELAXED))
+            __atomic_store_n(&header->slot_limit, index + 1, __ATOMIC_SEQ_CST);
         __atomic_store_n(&slot->claim_id, ++header->claim_sequence, __ATOMIC_RELEASE);
         return index;
     }
@@ -210,4 +206,51 @@ void recovery_register_release(kvspace_t *store) {
     if (recovery_fork_mismatch(store))
         return;
     __atomic_store_n(&store->header->slots[store->recovery_slot].claim_id, 0, __ATOMIC_RELEASE);
+}
+
+int index_enter(kvspace_t *store, bool writing) {
+    if (writing) {
+        if (store_write_lock(store))
+            return KVSPACE_BACKEND;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        uint32_t limit = __atomic_load_n(&store->header->slot_limit, __ATOMIC_SEQ_CST);
+        for (uint32_t index = 0; index < limit; ++index) {
+            recovery_slot_t *slot = &store->header->slots[index];
+            for (unsigned spin = 0; __atomic_load_n(&slot->readers, __ATOMIC_SEQ_CST); ++spin) {
+                if (spin == 4096) {
+                    if (!recovery_slot_alive(slot))
+                        break;
+                    spin = 0;
+                }
+                kvspace_cpu_relax();
+            }
+        }
+    } else {
+        if (!recovery_my_claim(store))
+            return KVSPACE_BACKEND;
+        uint64_t *readers = &store->header->slots[store->recovery_slot].readers;
+        for (;;) {
+            __atomic_add_fetch(readers, 1, __ATOMIC_SEQ_CST);
+            if (!__atomic_load_n(&store->header->write_lock, __ATOMIC_SEQ_CST))
+                break;
+            __atomic_sub_fetch(readers, 1, __ATOMIC_SEQ_CST);
+            for (unsigned spin = 0; __atomic_load_n(&store->header->write_lock, __ATOMIC_ACQUIRE); ++spin) {
+                if (spin == 4096) {
+                    recovery_repair_dead_writer(store);
+                    spin = 0;
+                }
+                kvspace_cpu_relax();
+            }
+        }
+    }
+    if (!store_sync(store))
+        return KVSPACE_OK;
+    index_leave(store, writing);
+    return KVSPACE_BACKEND;
+}
+void index_leave(kvspace_t *store, bool writing) {
+    if (writing)
+        store_write_unlock(store);
+    else
+        __atomic_sub_fetch(&store->header->slots[store->recovery_slot].readers, 1, __ATOMIC_SEQ_CST);
 }
