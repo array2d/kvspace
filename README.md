@@ -168,9 +168,48 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 `maximum` 是最长载荷的字节数。C 接口 `kvspaceList` 和 `kvspaceListLength` 只处理字符串成员，
 遇到标量返回 `KVSPACE_INVALID`。命令行使用 `kvspaceListMembers`，支持混合类型目录。
 
+### 命令行选择存储
+
+`kvspace` 根据环境变量 `KVSPACE` 加载一个动态库。`-d` 放在命令前，要求地址使用 S3。脚本中显式指定 `-d` 可以避免在地址误设为本地路径时执行删除等操作。
+
+共享内存支持绝对路径和 `shm:///path`。
+
+```sh
+export KVSPACE=/tmp/kvspace.shm
+kvspace list /
+```
+
+访问 S3 时，将 [KVSpace-Durable](https://github.com/array2d/kvspace-durable/releases) 的 `libkvspace_durable.so` 或 macOS 的 `libkvspace_durable.dylib` 安装到命令所在目录的 `../lib/`，也可以使用系统动态库搜索路径。共享内存模式只需要原有的 `libkvspace`。桶必须存在，请使用该空间专属的前缀。
+
+```sh
+export KVSPACE=s3://example-bucket/project/tree
+export AWS_DEFAULT_REGION=us-east-1
+kvspace -d list /
+kvspace -d tree /vthread/
+kvspace -d head /vthread/@uint32:3
+```
+
+推荐通过凭据提供程序或环境变量 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 注入凭据。临时凭据同时设置 `AWS_SESSION_TOKEN`。兼容 S3 的服务可设置 `AWS_ENDPOINT`。若端点已包含桶名，设置 `AWS_VIRTUAL_HOSTED_STYLE_REQUEST=true`。
+
+也可由密钥管理工具将 `KVSPACE` 设为 `s3://ACCESS_KEY_ID:SECRET_ACCESS_KEY@bucket/prefix`。凭据内的 `/`、`@`、`%` 等特殊字符需要百分号编码。内嵌凭据优先，限长期密钥。避免将真实凭据写入 shell 历史或脚本。
+
+S3 模式的 `list` 和 `tree` 只显示成员名，不逐项下载值。`head` 和 `attr` 会加载指定的完整对象。修改在关闭连接时提交，提交失败时命令返回非零状态。服务端未执行条件写入检查时，调用方需要串行协调同一空间的写入。
+
 ### 命令行路径
 
-所有命令都按严格文本解释路径。**从 v0.3.38 升级时请先检查删除和复制脚本**。
+默认按父目录的直接成员逐段解析十进制整数。例如 `kvspace head /vthread/3` 在只有 `@uint32:3` 时访问该整数键。若只有字符串 `3` 则访问字符串。没有匹配项时保持字符串语义，创建新整数键需要写明类型。带前导零的 `03` 保持字符串语义。
+
+同一段匹配多个类型时，命令在执行前向标准错误输出候选路径并返回 **退出码 2**。这也适用于两种整数类型同时存在的情况。批量删除会先解析全部参数。叶子和目录仍按末尾的 `/` 区分，`list`、`tree` 和 `mkindex` 自动按目录解析。整棵子树操作同时检查同名叶子和目录。
+
+```sh
+kvspace head /vthread/3
+kvspace --strict head /vthread/3
+kvspace head /vthread/@uint32:3
+```
+
+第二条命令明确访问字符串，第三条明确访问无符号 32 位整数。脚本可在命令前加 `--strict` 禁用整条路径的类型推断，也可与 `-d` 组合。严格模式无需列举父目录。
+
+**从 v0.3.38 升级时请先检查删除和复制脚本**。
 旧命令行会把 `@uint32:3` 当成字面名字。现在它表示无符号 32 位整数 3，
 要操作原来的字符串请写 `%40uint32:3`。普通字符串 `3` 仍是字符串，字面百分号写作 `%25`。
 遇到不规范的类型或转义，命令以非零状态退出。
@@ -179,7 +218,7 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 
 ```sh
 thread=/vthread/@uint64:47
-kvspace mkindex "$thread/3/"
+kvspace --strict mkindex "$thread/3/"
 kvspace mkindex "$thread/@uint32:3/"
 kvspace mkindex "$thread/%40uint32:3/"
 kvspace list "$thread/"
@@ -189,7 +228,7 @@ kvspace head "$thread/@uint32:3/"
 
 `list` 和 `ls` 的第一列是可直接拼回原目录的相对名字，保留目录尾斜杠。
 `tree` 使用相同的名字编码和后端顺序。遍历复用最近的目录锚点，隐式目录沿用父路径。
-`head` 和列举只读取值头。`attr` 另读属性区。访问期间，调用方仍需协调其他进程的值修改和释放。
+共享内存模式下，`head` 和列举只读取值头。`attr` 另读属性区。访问期间，调用方仍需协调其他进程的值修改和释放。
 
 ### 二进制路径与文本转换
 
