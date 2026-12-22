@@ -408,10 +408,76 @@ fn walk(store: &Storage, prefix: &str, recursive: bool) {
     }
 }
 
+const AMBIGUOUS_PATH: i32 = 2;
+
+fn decimal_segment(name: &str) -> Option<i128> {
+    let value = name.parse::<i128>().ok()?;
+    ((i64::MIN as i128..=u64::MAX as i128).contains(&value) && value.to_string() == name).then_some(value)
+}
+
+fn resolve_path(store: &Storage, command: &str, path: &str) -> Result<String, String> {
+    let Some(relative) = path.strip_prefix('/') else {
+        fatal("请使用以 / 开头的绝对路径");
+    };
+    let mut resolved = String::from("/");
+    let mut buffer = Vec::new();
+    let mut encoded = Vec::new();
+    let mut consumed = 1;
+    for segment in relative.split_inclusive('/') {
+        consumed += segment.len();
+        let name = segment.trim_end_matches('/');
+        let Some(number) = decimal_segment(name) else {
+            resolved.push_str(segment);
+            continue;
+        };
+        let binary = number.to_le_bytes();
+        let last = consumed == path.len();
+        let subtree = last && matches!(command, "cpdir" | "deltree");
+        let directory = segment.ends_with('/') || matches!(command, "list" | "ls" | "tree" | "mkindex");
+        let parent = decode_prefix(store, &resolved, &mut encoded);
+        let listing = list_directory(store, &parent, Origin::default());
+        let mut candidates = Vec::new();
+        for member in listing.members {
+            if !subtree && (member.directory != 0) != directory {
+                continue;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(member.data, member.length as usize) };
+            if member.kind == 0 {
+                if bytes == name.as_bytes() {
+                    candidates.push(name.to_owned());
+                }
+                continue;
+            }
+            if !binary.starts_with(bytes) {
+                continue;
+            }
+            let typed = member_name(store, &[member], &listing.origin, &mut buffer).trim_end_matches('/');
+            if typed.split_once(':').is_some_and(|(_, value)| value == name) {
+                candidates.push(typed.to_owned());
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        if candidates.len() > 1 {
+            let suffix = &path[consumed..];
+            let slash = if segment.ends_with('/') { "/" } else { "" };
+            let choices = candidates.iter().map(|candidate| format!("  {resolved}{candidate}{slash}{suffix}"))
+                .collect::<Vec<_>>().join("\n");
+            return Err(format!("路径 {path} 的数字段 {name} 匹配多个类型，请选择明确路径\n{choices}\n使用 --strict 按严格文本访问，裸数字表示字符串。"));
+        }
+        resolved.push_str(candidates.first().map_or(name, String::as_str));
+        if segment.ends_with('/') {
+            resolved.push('/');
+        }
+    }
+    Ok(resolved)
+}
+
 fn print_help() {
     println!("用法  KVSPACE=shm:///path kvspace <命令> [路径...]");
     println!("      KVSPACE=s3://bucket/prefix kvspace -d <命令> [路径...]");
     println!("  -d                 仅允许 S3，省略时由 KVSPACE 自动选择");
+    println!("  --strict           数字段只匹配字符串，显式类型保持原义");
     println!("  凭据使用 AWS_ACCESS_KEY_ID 与 AWS_SECRET_ACCESS_KEY，或 s3://访问密钥:秘密密钥@bucket/prefix");
     println!("  S3 列举只显示名字，查看单个值头请用 head");
     println!("  head <key>...      查看值头");
@@ -424,14 +490,25 @@ fn print_help() {
     println!("  del <key>...       删除键");
     println!("  deltree <path>     删除整棵子树");
     println!("  clear              清空存储");
-    println!("路径使用严格文本，末尾 / 表示目录。示例为 /vthread/@uint64:47/@uint32:3/");
-    println!("3 是字符串，@uint32:3 是整数。字面名字 @uint32:3 写作 %40uint32:3，百分号写作 %25。");
+    println!("普通数字段按父目录中的实际类型解析。例如 /vthread/3 可匹配 /vthread/@uint32:3。");
+    println!("多个类型匹配时退出码为 2，不执行命令。末尾 / 表示目录。");
+    println!("严格文本中 3 是字符串，@uint32:3 是整数。字面名字 @uint32:3 写作 %40uint32:3，百分号写作 %25。");
 }
 
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
-    let require_durable = arguments.first().is_some_and(|argument| argument == "-d");
-    let Some((command, paths)) = arguments[usize::from(require_durable)..].split_first() else {
+    let mut require_durable = false;
+    let mut strict = false;
+    let mut remaining = arguments.as_slice();
+    while let Some((option, rest)) = remaining.split_first() {
+        match option.as_str() {
+            "-d" => require_durable = true,
+            "--strict" => strict = true,
+            _ => break,
+        }
+        remaining = rest;
+    }
+    let Some((command, paths)) = remaining.split_first() else {
         fatal("请用 kvspace help 查看命令");
     };
     match (command.as_str(), paths.len()) {
@@ -443,6 +520,20 @@ fn main() {
     let address = env::var("KVSPACE").unwrap_or_else(|_| fatal("请先设置 KVSPACE"));
     let connection = Storage::open(storage_address(&address, require_durable).unwrap_or_else(|message| fatal(message)));
     let store = &connection;
+    let resolved;
+    let paths = if strict {
+        paths
+    } else {
+        resolved = match paths.iter().map(|path| resolve_path(store, command, path)).collect::<Result<Vec<_>, _>>() {
+            Ok(paths) => paths,
+            Err(message) => {
+                eprintln!("{message}");
+                connection.finish();
+                exit(AMBIGUOUS_PATH);
+            }
+        };
+        &resolved
+    };
     match command.as_str() {
         "head" | "attr" => {
             for key in paths {
@@ -499,6 +590,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_canonical_decimal_segments_are_inferred() {
+        for name in ["0", "-1", "3", "-9223372036854775808", "18446744073709551615"] {
+            assert_eq!(decimal_segment(name).unwrap().to_string(), name);
+        }
+        for name in ["03", "+3", "-0", "3.0", "@uint32:3", "18446744073709551616", "-9223372036854775809"] {
+            assert_eq!(decimal_segment(name), None);
+        }
+    }
 
     #[test]
     fn shared_memory_accepts_absolute_paths_and_rejects_durable_mode() {

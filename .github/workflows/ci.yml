@@ -76,14 +76,33 @@ jobs:
           test "$(grep -c 'storage=0$' "$d/list")" -eq 6
           for name in "${names[@]}"; do
             grep -Fqx "$name/" < <(cut -f1 "$d/list")
-            "$tool" head "$thread/$name/" | grep -E 'bodylen=0.*storage=0$'
+            "$tool" --strict head "$thread/$name/" | grep -E 'bodylen=0.*storage=0$'
           done
-          "$tool" cp "$thread/3/" "$thread/@uint32:3"
+          "$tool" --strict cp "$thread/3/" "$thread/@uint32:3"
+          "$tool" head /vthread/47/3 | grep -F "$thread/@uint32:3"
+          "$tool" --strict cp "$thread/3/" "$thread/3"
+          status=0
+          "$tool" head /vthread/47/3 2>"$d/conflict" || status=$?
+          test "$status" -eq 2
+          grep -Fx "  $thread/3" "$d/conflict"
+          grep -Fx "  $thread/@uint32:3" "$d/conflict"
+          "$tool" --strict head "$thread/3" | grep -F 'bodylen=0'
+          status=0
+          "$tool" del "$thread/@uint32:3" /vthread/47/3 2>"$d/conflict" || status=$?
+          test "$status" -eq 2
+          "$tool" --strict del "$thread/3"
+          "$tool" mkindex /numbers/@int8:-3/
+          "$tool" head /numbers/-3/ | grep -F '/numbers/@int8:-3/'
+          "$tool" mkindex /numbers/@uint64:3/
+          "$tool" mkindex /numbers/@int32:3/
+          status=0
+          "$tool" list /numbers/3 2>"$d/conflict" || status=$?
+          test "$status" -eq 2
           "$tool" attr "$thread/@uint32:3" | grep -F '(no attr records)'
           "$tool" cpdir /vthread/ /copy/
           "$tool" tree /copy/ | grep -F '@uint64:47/'
-          if "$tool" del "$thread/3/" "$thread/@uint8:256/"; then exit 1; fi
-          "$tool" head "$thread/3/" | grep -F 'bodylen=0'
+          if "$tool" --strict del "$thread/3/" "$thread/@uint8:256/"; then exit 1; fi
+          "$tool" --strict head "$thread/3/" | grep -F 'bodylen=0'
           "$tool" del "$thread/@uint32:3"
           "$tool" head "$thread/@uint32:3" | grep -F '(nil)'
           "$tool" head "$thread/@uint32:3/" | grep -F 'bodylen=0'
