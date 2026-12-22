@@ -168,6 +168,33 @@ int allocate_state(void *store, const kvspace_anchor_t *threads,
 `maximum` 是最长载荷的字节数。C 接口 `kvspaceList` 和 `kvspaceListLength` 只处理字符串成员，
 遇到标量返回 `KVSPACE_INVALID`。命令行使用 `kvspaceListMembers`，支持混合类型目录。
 
+### 命令行选择存储
+
+`kvspace` 根据环境变量 `KVSPACE` 加载一个动态库。`-d` 放在命令前，要求地址使用 S3。脚本中显式指定 `-d` 可以避免在地址误设为本地路径时执行删除等操作。
+
+共享内存支持绝对路径和 `shm:///path`。
+
+```sh
+export KVSPACE=/tmp/kvspace.shm
+kvspace list /
+```
+
+访问 S3 时，将 [KVSpace-Durable](https://github.com/array2d/kvspace-durable/releases) 的 `libkvspace_durable.so` 或 macOS 的 `libkvspace_durable.dylib` 安装到命令所在目录的 `../lib/`，也可以使用系统动态库搜索路径。共享内存模式只需要原有的 `libkvspace`。桶必须存在，请使用该空间专属的前缀。
+
+```sh
+export KVSPACE=s3://example-bucket/project/tree
+export AWS_DEFAULT_REGION=us-east-1
+kvspace -d list /
+kvspace -d tree /vthread/
+kvspace -d head /vthread/@uint32:3
+```
+
+推荐通过凭据提供程序或环境变量 `AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 注入凭据。临时凭据同时设置 `AWS_SESSION_TOKEN`。兼容 S3 的服务可设置 `AWS_ENDPOINT`。若端点已包含桶名，设置 `AWS_VIRTUAL_HOSTED_STYLE_REQUEST=true`。
+
+也可由密钥管理工具将 `KVSPACE` 设为 `s3://ACCESS_KEY_ID:SECRET_ACCESS_KEY@bucket/prefix`。凭据内的 `/`、`@`、`%` 等特殊字符需要百分号编码。内嵌凭据优先，限长期密钥。避免将真实凭据写入 shell 历史或脚本。
+
+S3 模式的 `list` 和 `tree` 只显示成员名，不逐项下载值。`head` 和 `attr` 会加载指定的完整对象。修改在关闭连接时提交，提交失败时命令返回非零状态。服务端未执行条件写入检查时，调用方需要串行协调同一空间的写入。
+
 ### 命令行路径
 
 所有命令都按严格文本解释路径。**从 v0.3.38 升级时请先检查删除和复制脚本**。
@@ -189,7 +216,7 @@ kvspace head "$thread/@uint32:3/"
 
 `list` 和 `ls` 的第一列是可直接拼回原目录的相对名字，保留目录尾斜杠。
 `tree` 使用相同的名字编码和后端顺序。遍历复用最近的目录锚点，隐式目录沿用父路径。
-`head` 和列举只读取值头。`attr` 另读属性区。访问期间，调用方仍需协调其他进程的值修改和释放。
+共享内存模式下，`head` 和列举只读取值头。`attr` 另读属性区。访问期间，调用方仍需协调其他进程的值修改和释放。
 
 ### 二进制路径与文本转换
 

@@ -62,7 +62,10 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/build"
           d=$(mktemp -d)
           export KVSPACE="shm://$d/smoke.shm"
+          cargo test --locked --manifest-path cli/Cargo.toml
           tool=./cli/target/release/kvspace
+          if "$tool" -d list /; then exit 1; fi
+          KVSPACE="$d/smoke.shm" "$tool" list /
           thread=/vthread/@uint64:47
           names=(3 @uint32:3 %40uint32:3 @bool:true @float32.e8m23:0x80000000 %FF%25)
           for name in "${names[@]}"; do
