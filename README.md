@@ -328,7 +328,33 @@ cmake --build build-test -j && ctest --test-dir build-test
 
 ## Rust 与 Python 绑定
 
-两个绑定都只链接本仓的 `libkvspace`。通过 `shm://` 地址连接已有存储，关闭连接保留数据。读取得到完整的 XValue 字节，写入时提供值体、属性字节和存储类型。属性含义由调用方定义。KVLang 的类型构造器和示例保留在 `array2d/kvlang`。
+两个绑定都只链接本仓的 `libkvspace`。通过 `shm://` 地址连接存储，关闭连接保留数据。属性含义由调用方定义。KVLang 的类型构造器和示例保留在 `array2d/kvlang`。
+
+### Python
+
+`kvspace.configure` 返回的动态库对象按 [kvspace.h](include/kvspace/kvspace.h)、[kvspace_xvalue.h](include/kvspace/kvspace_xvalue.h) 和 [const.h](include/kvspace/const.h) 保留 C 函数名、参数顺序和返回值。Python 方法省去 `kvspace` 前缀，以返回值传递输出参数。键可以是严格文本、二进制键或 `Segment` 数组。相对键须传入对应目录的锚点。
+
+```python
+import kvspace
+
+library = kvspace.configure("build")
+with kvspace.KVSpace("shm:///tmp/example") as space:
+    space.make_index("/model/")
+    model = space.anchor_of("/model/")
+    value = space.allocate("step", 8, {1: b"uint64"}, anchor=model)
+    value.body[:] = (42).to_bytes(8, "little")
+    assert space.resolve_offset("step", model) == value.offset
+    assert space.xvalue("/model/step").get_attr(1) == b"uint64"
+```
+
+- `realloc(key, body_length, attribute_length)` 和 C 一样返回偏移，调用方负责填写属性区。`allocate` 按标签与字节串计算属性长度，初始化属性与介质，返回 XValue 视图。已有记录用 `xvalue(key)` 打开。
+- `value.body` 是原地读写的 `memoryview`。`get_attr` 按标签返回属性字节。`set_attr` 在当前容量内更新属性，传入 `None` 删除，传入 `b""` 写入空属性。容量不足会报错。
+- `get` 复制完整记录，键缺失时返回 `None`。`set` 复制传入的值体和属性。`free` 释放键对应的分配。`list_members` 保留类型和目录标志，`list` 将成员转换为严格文本。`list_length` 遵循 C 的纯字符串目录限制。
+- 直接视图持有连接映射。需要独立映射时，`space.map_bodies({"step": value}, mmap.ACCESS_COPY)` 返回按名称索引的写时复制视图。`mmap.ACCESS_WRITE` 共享写入。可传入 `owner`，由映射持有，直至最后一个视图释放。
+
+**映射的存活只保证地址仍可访问。** 从解析键到最后一个视图释放，调用方必须排除跨线程、跨进程的释放、重新分配和冲突写入。写时复制映射也受此约束。
+
+### 测试
 
 在仓库根目录构建后运行绑定测试。
 
