@@ -14,6 +14,12 @@ KVSpace 的存储层实现：一个 `.so`，两个层次，互不越界。
 kvspace 是存储层，它不认识 langtype 这个词；把语言概念写进存储头，等于让存储层依赖
 语言层——那样的 kvspace 就不能被别的语言复用，也不能被独立替换。
 
+## 应用案例
+
+- [kvlang](https://github.com/array2d/kvlang) 用同一棵 KVSpace 树寻址代码和数据。解释器按路径读取函数定义，编译器把机器码写入 `body`，把目标处理器架构写入 `attr`。
+- [deepx-infer](https://github.com/array2d/deepx-infer) 用 `/model` 描述模型，用 `/weights` 存放权重页。推理进程通过 KVSpace 中的显存句柄映射同一份设备数据。
+- **kvtorch**（PyTorch 训练原型）用 KVSpace 共享模型配置、参数、梯度、优化器状态和训练进度。数据加载、强化学习采样、训练和检查点由独立进程执行。训练进程写完一个微批次的全部状态后才发布进度，重启时可从已提交的微批次继续累积梯度。
+
 ## 值在存储层看来是什么
 
 一条 XValue wire 对 kvspace 只是**字节**：
