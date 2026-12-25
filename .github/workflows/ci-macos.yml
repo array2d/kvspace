@@ -14,6 +14,12 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release \
                 -DBUILD_TESTING=ON -DCMAKE_INSTALL_PREFIX=/usr/local
           cmake --build build -j
+      - name: Shared memory tutorials
+        env:
+          PYTHONPATH: bindings/py
+        run: |
+          python3 tutorial/1-shared-weights/main.py
+          python3 tutorial/2-process-sync/test_watch.py -v
       - name: 单元测试
         run: ctest --test-dir build --output-on-failure
                                                 

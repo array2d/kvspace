@@ -6,17 +6,17 @@ Load model weights once. A separate inspector can open layer 3 without importing
 
 ## Two paths to the same bytes
 
-Open `db` as in the [example](examples/shared_weights.py). Allocate through an anchor and read through the full key.
+Open `kvspace` as in the [example](tutorial/1-shared-weights/main.py). Allocate through an anchor and read through the full key.
 
 ```python
 import struct
 
-db.make_index("/model/layers/")
-layers = db.anchor_of("/model/layers/")
-weight = db.allocate("@uint32:3/weight", 16, {1: b"[4]float32"}, anchor=layers)
+kvspace.make_index("/model/layers/")
+layers = kvspace.anchor_of("/model/layers/")
+weight = kvspace.allocate("@uint32:3/weight", 16, {1: b"[4]float32"}, anchor=layers)
 struct.pack_into("<4f", weight.body, 0, 1, 2, 3, 4)
 
-view = db.xvalue("/model/layers/@uint32:3/weight")
+view = kvspace.xvalue("/model/layers/@uint32:3/weight")
 assert view.offset == weight.offset
 assert struct.unpack_from("<f", view.body, 4)[0] == 2
 ```
@@ -34,7 +34,7 @@ Run from the repository root on 64-bit Linux or macOS with sparse file support, 
 bash ci/deps.sh
 cmake -S . -B build -DBUILD_TESTING=OFF
 cmake --build build --target kvspace -j
-PYTHONPATH=bindings/py python3 examples/shared_weights.py
+PYTHONPATH=bindings/py python3 tutorial/1-shared-weights/main.py
 ```
 
 The child edits layer 3 and exits. The parent sees the change through its original view and verifies that layer 4 stayed intact.
@@ -45,6 +45,16 @@ after  (1.0, 42.0, 3.0, 4.0)
 ```
 
 **`weight.body` is a zero-copy view.** `get` and `set` copy data. Coordinate readers and writers, and release all views in every process before resizing or freeing storage. A resize that moves an allocation discards its old contents.
+
+## Synchronize two running processes
+
+The [second tutorial](tutorial/2-process-sync/) shows how to reuse a shared batch while the producer and consumer run concurrently. KVSpace allocates storage and resolves keys. The example implements publication, waiting and acknowledgement in [watch.py](tutorial/2-process-sync/watch.py).
+
+The producer publishes a sequence number after filling the batch. It waits for the consumer to acknowledge that number before overwriting the same bytes. The tests also stop the publisher between the atomic store and the wake.
+
+```sh
+PYTHONPATH=bindings/py python3 tutorial/2-process-sync/test_watch.py -v
+```
 
 ## Inference and training
 
