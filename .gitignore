@@ -20,3 +20,5 @@ workspace/
 
                                              
 /build*/
+
+.DS_Store
