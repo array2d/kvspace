@@ -7,16 +7,8 @@ jobs:
       - uses: actions/checkout@v4
                                                 
                                                             
-      - name: 构建依赖 blockmalloc / slotsboxmalloc（macOS 无预编译 ABI，源码装 /usr/local）
-        run: |
-          set -euo pipefail
-          for repo in blockmalloc slotsboxmalloc; do
-            git clone --depth 1 "https://github.com/array2d/$repo.git" "/tmp/$repo"
-            cmake -S "/tmp/$repo" -B "/tmp/$repo/build" \
-              -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
-            cmake --build "/tmp/$repo/build" -j
-            sudo cmake --install "/tmp/$repo/build"
-          done
+      - name: 获取共享内存分配器头文件
+        run: ./ci/deps.sh
       - name: 构建
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release \

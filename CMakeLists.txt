@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(kvspace VERSION 1.0.0 LANGUAGES C)
+project(kvspace VERSION 4.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -15,6 +15,8 @@ add_library(kvspace SHARED
     src/kvspace.c
     src/kvspace_recovery.c
     src/kvspace_key.c
+    src/kvspace_path_encoding.c
+    src/kvspace_name_tree.c
     src/kvspace_xvalue_internal.c
     src/xvalue_head.c
     src/const.c)
@@ -27,9 +29,11 @@ target_include_directories(kvspace
         src
 )
 
-foreach(header IN ITEMS blockmalloc/blockmalloc.h slotsboxmalloc/slotsboxobj.h)
+foreach(header IN ITEMS blockmalloc/blockmalloc.h nestedslotboxmalloc/nestedslotboxmalloc.h)
     string(REGEX REPLACE "/[^/]+$" "" header_directory "${header}")
     set(pin_candidates
+        "${CMAKE_CURRENT_SOURCE_DIR}/build/dependencies/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../${header_directory}/include"
         "/usr/local/include"
         "/usr/include")
     find_path(KVSPACE_${header_directory}_INCLUDE_DIRECTORY
@@ -67,11 +71,13 @@ if(BUILD_TESTING)
         "art_scan|test_art_scan"
         "art_alignment|test_art_alignment"
         "anchor_hook|test_anchor_hook"
+        "anchor_write|test_anchor_write"
         "anchor_cross_process|test_anchor_cross_process"
         "shm_split|test_shm_split"
         "storage_abi|test_storage_abi"
         "xvalue_layout|test_xvalue_layout"
         "storage_boundary|test_storage_boundary"
+        "key_lookup|test_key_lookup"
     )
     foreach(pair IN LISTS KVSPACE_SHM_TEST_PAIRS)
         string(FIND "${pair}" "|" pair_sep)
@@ -101,8 +107,8 @@ if(BUILD_TESTING)
 endif()
 
 set_target_properties(kvspace PROPERTIES
-    VERSION 1.0.0
-    SOVERSION 1
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
 )
 
 find_package(Threads REQUIRED)

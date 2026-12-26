@@ -1,4 +1,5 @@
-#define _GNU_SOURCE 
+#define _GNU_SOURCE
+#include <inttypes.h>
 #include "kvspace_test_hooks.h"
 #include "test_wire.h"
 #include <stdio.h>
@@ -7,7 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "test_public_io.h"
-#define SBO_DATA_SIZE (8UL * 64 * 64 * 64 * 64)
+#define VALUE_REGION_SIZE (8UL * 64 * 64 * 64 * 64)
 static int write_new_body(kvspace_t *kv, const char *key, uint64_t body_len,
                           uint8_t **body);
 static int failures = 0;
@@ -79,7 +80,7 @@ static int do_list(kvspace_t *kv, const char *pfx, char ***on, int32_t *n) {
 }
 static void t_correct(const char *db) {
   printf("[correct] isolation, nested, compressed prefix, miss, deltree, cptree\n");
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open failed");
   CHECK(set_int32(kv, "/lib/a", 1) == 0, "set /lib/a");
   CHECK(set_int32(kv, "/lib/b", 2) == 0, "set /lib/b");
@@ -211,7 +212,7 @@ static void t_scale(const char *db) {
   const int lo = 1000, hi = 8000, reps = 400;
   printf("[scale] List(/t/) vs sibling tree size %d -> %d, %d reps\n", lo, hi,
          reps);
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open failed");
   CHECK(set_int32(kv, "/t/a", 1) == 0, "set /t/a");
   CHECK(set_int32(kv, "/t/b", 2) == 0, "set /t/b");
@@ -238,7 +239,7 @@ static void t_scale(const char *db) {
   t_close(kv);
 }
 static void t_wide(const char *db) {
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open wide failed");
   for (int i = 0; i < 4097; i++) {
     char key[32];
@@ -267,26 +268,25 @@ static void expect_children(kvspace_t *kv, const char *prefix, bool ex,
           prefix, i, names[i], expected[i]);
   list_free(names, n);
   int64_t length = -1;
-  uint32_t max_name_length = 0;
-  uint32_t raw_length = 0;
-  uint32_t raw_count = 0;
+  uint64_t max_name_length = 0;
+  uint64_t raw_length = 0;
+  uint64_t raw_count = 0;
   uint64_t generation = 0;
-  int rc = kvspaceListlen(kv, prefix, &length, &max_name_length);
+  int rc = kvspaceListLength(kv, prefix, strlen(prefix), NULL, KVSPACE_TEXT_LITERAL, &length, &max_name_length);
   if (rc == KVSPACE_MISSING || rc == KVSPACE_NOT_INDEX) {
     rc = KVSPACE_OK;
     length = 0;
   }
   CHECK(rc == KVSPACE_OK,"%s ListLen", prefix);
-  int list_rc = kvspaceList(kv, prefix, NULL, 0, &raw_length, &raw_count,
-                            &generation);
+  int list_rc = kvspaceList(kv, prefix, strlen(prefix), NULL, KVSPACE_TEXT_LITERAL, NULL, 0, &raw_length, &raw_count, &generation);
   if (list_rc == KVSPACE_MISSING || list_rc == KVSPACE_NOT_INDEX) {
     list_rc = KVSPACE_OK;
     raw_count = 0;
   }
   CHECK(list_rc == KVSPACE_OK,"%s List raw", prefix);
   CHECK(length == (int64_t)raw_count,
-        "%s ListLen %lld, raw List %u", prefix, (long long)length, raw_count);
-  CHECK(raw_count >= (uint32_t)n, "%s raw List %u, filtered %d", prefix,
+        "%s ListLen %lld, raw List %" PRIu64 "", prefix, (long long)length, raw_count);
+  CHECK(raw_count >= (uint64_t)n, "%s raw List %" PRIu64 ", filtered %d", prefix,
         raw_count, n);
 }
 static void expect_children_set(kvspace_t *kv, const char *prefix, bool ex,
@@ -303,20 +303,20 @@ static void expect_children_set(kvspace_t *kv, const char *prefix, bool ex,
 }
 static void t_direct_children(const char *db) {
   printf("[children] markers, tombstones, split UTF-8, fanout, extindex, reopen\n");
-  kvspace_t *kv = t_open(db, SBO_DATA_SIZE);
+  kvspace_t *kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "open children failed");
-  CHECK(set_int32(kv, "/abc/name·field/value", 5) == 0, "split separator");
-  const char *utf8[] = {"name·"};
+  CHECK(set_int32(kv, "/abc/name·field/value", 5) == 0, "UTF-8 name before slash");
+  const char *utf8[] = {"name·field/"};
   expect_children(kv, "/abc/", false, utf8, 1);
   CHECK(set_int32(kv, "/case/a", 1) == 0, "scalar child");
   CHECK(set_int32(kv, "/case/ab", 2) == 0, "shared name prefix");
   CHECK(mkindex(kv, "/case/a/") == 0, "directory marker");
   CHECK(set_int32(kv, "/case/a/deep/value", 3) == 0, "nested child");
-  CHECK(set_int32(kv, "/case/a·field", 4) == 0, "attribute child");
-  const char *marked[] = {"a/", "ab", "a·"};
+  CHECK(set_int32(kv, "/case/a·field", 4) == 0, "sibling with shared prefix");
+  const char *marked[] = {"a/", "ab", "a·field"};
   expect_children(kv, "/case/", false, marked, 3);
-  CHECK(set_int32(kv, "/中文/子项·属性/值", 6) == 0, "UTF-8 child");
-  const char *chinese[] = {"子项·"};
+  CHECK(set_int32(kv, "/中文/子项/属性/值", 6) == 0, "UTF-8 child");
+  const char *chinese[] = {"子项/"};
   expect_children(kv, "/中文/", false, chinese, 1);
   CHECK(set_int32(kv, "/coords/[10]/x", 10) == 0, "coord 10");
   CHECK(set_int32(kv, "/coords/[2]/x", 2) == 0, "coord 2");
@@ -325,7 +325,7 @@ static void t_direct_children(const char *db) {
   const char *coords[] = {"[-1]/", "[2]/", "[10]/"};
   expect_children_set(kv, "/coords/", false, coords, 3);
   for (int c = 1; c < 256; c++) {
-    if (c == '/' || c == 0xC2)
+    if (c == '/')
       continue;
     char key[32];
     snprintf(key, sizeof key, "/dead/child/%c/value", c);
@@ -354,7 +354,7 @@ static void t_direct_children(const char *db) {
   const char *marker_only[] = {"child/"};
   expect_children(kv, "/many/", false, marker_only, 1);
   t_close(kv);
-  kv = t_open(db, SBO_DATA_SIZE);
+  kv = t_open(db, VALUE_REGION_SIZE);
   REQUIRE(kv != NULL, "reopen children failed");
   expect_children(kv, "/many/", false, marker_only, 1);
   expect_children(kv, "/dead/", false, NULL, 0);

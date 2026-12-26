@@ -21,6 +21,8 @@ workspace/
                                              
 /build*/
 
+.DS_Store
+
 /doc/overleaf/.git
 /doc/overleaf/.olcli.json
 /doc/overleaf/.olauth

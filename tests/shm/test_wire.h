@@ -23,7 +23,7 @@ static inline int kvspace_test_wire_build(const uint8_t *body, uint64_t body_len
     uint8_t *wire = (uint8_t *)calloc(1, (size_t)total);
     if (!wire)
         return -1;
-    kvspaceXvalueHead head = {.padding = {0u, 0u, 0u, 0u, 0u, 0u}};
+    kvspaceXvalueHead head = {0};
     kvspaceXvalueHeadSetLen(&head, body_len);
     kvspaceXvalueHeadSetAttrsLen(&head, (uint16_t)attrs_len);
     memcpy(wire, &head, sizeof head);

@@ -5,25 +5,29 @@
 #include <stdio.h>
 #include <string.h>
 static const void *const exported_symbols[] = {
-    (const void *)&kvspaceConnect,
-    (const void *)&kvspaceClose,
-    (const void *)&kvspaceResolveOffset,
     (const void *)&kvspaceAnchorOf,
-    (const void *)&kvspaceRealloc,
+    (const void *)&kvspaceClose,
+    (const void *)&kvspaceConnect,
+    (const void *)&kvspaceCopy,
+    (const void *)&kvspaceCopyTree,
+    (const void *)&kvspaceDeleteTree,
     (const void *)&kvspaceFree,
-    (const void *)&kvspaceCp,
-    (const void *)&kvspaceMkindex,
-    (const void *)&kvspaceDeltree,
-    (const void *)&kvspaceCpdir,
-    (const void *)&kvspaceListlen,
+    (const void *)&kvspaceKeyDecode,
+    (const void *)&kvspaceKeyEncode,
+    (const void *)&kvspaceKeyToText,
     (const void *)&kvspaceList,
+    (const void *)&kvspaceListLength,
+    (const void *)&kvspaceListMembers,
+    (const void *)&kvspaceMakeIndex,
+    (const void *)&kvspaceRealloc,
+    (const void *)&kvspaceResolveOffset,
     (const void *)&kvspaceXvalueInProcessAddress,
     (const void *)&kvspaceXvalueGetAttr,
     (const void *)&kvspaceXvalueSetAttr,
     (const void *)&kvspaceXvalueHeadEffectiveLen,
     (const void *)&kvspaceConstStorage,
 };
-_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == 17U,
+_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == 21U,
                "export surface changed: update this table and README together");
 int main(void) {
     for (size_t at = 0; at < sizeof(exported_symbols) / sizeof(exported_symbols[0]);
@@ -34,13 +38,12 @@ int main(void) {
         }
     }
     const char *directory_suffix = kvspaceConstStorage("KVSPACE_DIR_INDEX_SUF");
-    const char *separator = kvspaceConstStorage("KVSPACE_MEMBER_SEP");
-    if (directory_suffix == NULL || strcmp(directory_suffix, "/") != 0 ||
-        separator == NULL || strcmp(separator, "·") != 0) {
+    if (directory_suffix == NULL || strcmp(directory_suffix, "/") != 0) {
         fprintf(stderr, "FAIL export_surface: const values changed\n");
         return 1;
     }
-    if (kvspaceConstStorage("KVSPACE_PATH_SEP") != NULL ||
+    if (kvspaceConstStorage("KVSPACE_MEMBER_SEP") != NULL ||
+        kvspaceConstStorage("KVSPACE_PATH_SEP") != NULL ||
         kvspaceConstStorage("KVSPACE_RUNTIME_MEMBER_SEP") != NULL ||
         kvspaceConstStorage("KVSPACE_ERR_INDEX_MUST_END_WITH_SEPARATOR") != NULL ||
         kvspaceConstStorage("KVSPACE_ERR_INVALID_PATH") != NULL) {

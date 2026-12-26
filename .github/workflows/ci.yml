@@ -19,8 +19,39 @@ jobs:
                                                 
       - name: 构建
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Check optional anchor warnings
+        run: |
+          for compiler in gcc clang g++ clang++; do
+            language=c
+            case "$compiler" in *++) language=c++ ;; esac
+            for enabled in 0 1; do
+              "$compiler" -O2 -Iinclude -x "$language" -DKVSPACE_WARN_UNANCHORED_KEY="$enabled" \
+                -c - -o /dev/null 2> "$RUNNER_TEMP/warnings" <<'SOURCE'
+          #include <kvspace/kvspace.h>
+          int probe(void *space, const kvspace_anchor_t *anchor, uint64_t *offset) {
+              int status = kvspaceResolveOffset(space, "member", 6, anchor, KVSPACE_TEXT_LITERAL, offset);
+              return status + kvspaceResolveOffset(space, "/root/member", 12, 0, KVSPACE_TEXT_LITERAL, offset);
+          }
+          SOURCE
+              cat "$RUNNER_TEMP/warnings"
+              test "$(grep -c 'warning: .*unanchored-key' "$RUNNER_TEMP/warnings" || true)" = "$enabled"
+            done
+          done
       - name: 构建产物
         run: cmake --build build -j"$(nproc)"
+      - name: Typed key benchmark smoke
+        run: |
+          gcc -std=gnu11 -O3 -Wall -Wextra -Werror -Iinclude -Isrc -isystem build/dependencies/include \
+            benchmark/kvspace_bench.c -Lbuild -Wl,-rpath,"$PWD/build" -lkvspace -o build/measure
+          read -r writer reader <<< "$(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:2])')"
+          python3 benchmark/run.py --tools build --version "$GITHUB_SHA" --writer "$writer" --reader "$reader" \
+            --counts 32 --operations 8192 --frames 10 --repeat 1 > build/smoke.csv
+      - name: Rust bindings
+        run: |
+          export RUSTFLAGS="-Lnative=$PWD/build -C link-arg=-Wl,-rpath,$PWD/build"
+          cargo test --locked --manifest-path bindings/rust/Cargo.toml
+      - name: Python bindings
+        run: PYTHONPATH=bindings/py python3 bindings/py/tests/test_wire.py
       - name: 单元测试
         run: ctest --test-dir build --output-on-failure
                                                 
@@ -38,6 +69,50 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/build"
           d=$(mktemp -d)
           export KVSPACE="shm://$d/smoke.shm"
-          ./cli/target/release/kvspace mkindex /d/
-          ./cli/target/release/kvspace list /
-          ./cli/target/release/kvspace tree /
+          cargo test --locked --manifest-path cli/Cargo.toml
+          tool=./cli/target/release/kvspace
+          if "$tool" -d list /; then exit 1; fi
+          KVSPACE="$d/smoke.shm" "$tool" list /
+          thread=/vthread/@uint64:47
+          names=(3 @uint32:3 %40uint32:3 @bool:true @float32.e8m23:0x80000000 %FF%25)
+          for name in "${names[@]}"; do
+            "$tool" mkindex "$thread/$name/"
+          done
+          "$tool" list "$thread" > "$d/list"
+          test "$(wc -l < "$d/list")" -eq 6
+          test "$(grep -c 'storage=0$' "$d/list")" -eq 6
+          for name in "${names[@]}"; do
+            grep -Fqx "$name/" < <(cut -f1 "$d/list")
+            "$tool" --strict head "$thread/$name/" | grep -E 'bodylen=0.*storage=0$'
+          done
+          "$tool" --strict cp "$thread/3/" "$thread/@uint32:3"
+          "$tool" head /vthread/47/3 | grep -F "$thread/@uint32:3"
+          "$tool" --strict cp "$thread/3/" "$thread/3"
+          status=0
+          "$tool" head /vthread/47/3 2>"$d/conflict" || status=$?
+          test "$status" -eq 2
+          grep -Fx "  $thread/3" "$d/conflict"
+          grep -Fx "  $thread/@uint32:3" "$d/conflict"
+          "$tool" --strict head "$thread/3" | grep -F 'bodylen=0'
+          status=0
+          "$tool" del "$thread/@uint32:3" /vthread/47/3 2>"$d/conflict" || status=$?
+          test "$status" -eq 2
+          "$tool" --strict del "$thread/3"
+          "$tool" mkindex /numbers/@int8:-3/
+          "$tool" head /numbers/-3/ | grep -F '/numbers/@int8:-3/'
+          "$tool" mkindex /numbers/@uint64:3/
+          "$tool" mkindex /numbers/@int32:3/
+          status=0
+          "$tool" list /numbers/3 2>"$d/conflict" || status=$?
+          test "$status" -eq 2
+          "$tool" attr "$thread/@uint32:3" | grep -F '(no attr records)'
+          "$tool" cpdir /vthread/ /copy/
+          "$tool" tree /copy/ | grep -F '@uint64:47/'
+          if "$tool" --strict del "$thread/3/" "$thread/@uint8:256/"; then exit 1; fi
+          "$tool" --strict head "$thread/3/" | grep -F 'bodylen=0'
+          "$tool" del "$thread/@uint32:3"
+          "$tool" head "$thread/@uint32:3" | grep -F '(nil)'
+          "$tool" head "$thread/@uint32:3/" | grep -F 'bodylen=0'
+          "$tool" deltree "$thread/@uint32:3/"
+          "$tool" head "$thread/%40uint32:3/" | grep -F 'bodylen=0'
+          "$tool" head "$thread/@uint32:3/" | grep -F '(nil)'
