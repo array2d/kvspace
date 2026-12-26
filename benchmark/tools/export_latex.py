@@ -30,6 +30,22 @@ def emit(name, rows, column):
     print("}")
 
 
+def export_reuse(source):
+    measurements = {}
+    for parents, kind, first, second, third in csv.reader(source):
+        key = int(parents), kind
+        if key in measurements or int(first) <= 0 or int(second) < int(first) or second != third:
+            raise ValueError(key)
+        measurements[key] = int(first)
+    if len(measurements) != 12:
+        raise ValueError("expected twelve name reuse cases")
+    print(r"\newcommand{\ReuseRows}{")
+    for parents in (1, 16, 256, 4096):
+        values = [measurements[parents, kind] / 65536 for kind in ("uint64", "shared", "unique")]
+        print(f"{parents:,} & {65536 // parents:,} &", " & ".join(f"{value:.2f}" for value in values), r"\\")
+    print("}")
+
+
 def export(groups):
     def series(count, system="KVSpace", kind="mixed", representation="segments", origin="anchor", operation="lookup"):
         return list(groups[system, kind, representation, origin, operation, str(count)].values())
@@ -55,6 +71,14 @@ def export(groups):
     ]:
         controls.append([label, *[median(count, system, representation=representation) for count in counts]])
     emit("ControlRows", controls, 3)
+    print(r"\newcommand{\PairedPoints}{")
+    for position, operation in enumerate(("list", "free", "create", "lookup")):
+        native, tagged = [groups["KVSpace", kind, "segments", "anchor", operation, "65536"]
+                          for kind in ("mixed", "tagged")]
+        for trial in sorted(native):
+            difference = 100 * (1 - native[trial] / tagged[trial])
+            print(r"\fill[indexblue] (%.3f,%.3f) circle (1.45pt);" % (difference, position + (trial - 5) * 0.065))
+    print("}")
     paths = []
     for origin in ["root", "anchor"]:
         for representation in ["binary", "segments", "strict"]:
@@ -87,4 +111,7 @@ def export(groups):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("results", type=argparse.FileType("r"))
-    export(read_results(parser.parse_args().results))
+    parser.add_argument("reuse", type=argparse.FileType("r"))
+    inputs = parser.parse_args()
+    export(read_results(inputs.results))
+    export_reuse(inputs.reuse)

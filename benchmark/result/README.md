@@ -31,10 +31,21 @@ g++ -std=c++17 -O3 -DBYTE_INDEXES -Iinclude -isystem build/libart/src -isystem b
 erl +S 1:1 -noshell -eval '{ok,typed_term_index}=compile:file("benchmark/typed_term_index.erl", [{outdir,"build/tools"},report]),halt().'
 python3 benchmark/run.py --tools build/tools --version "$(git rev-parse --short HEAD)" \
   --writer 2 --reader 4 --comparisons ETS SQLite Tarantool-hash Tarantool-tree variant libart libcuckoo > build/measurements.csv
-python3 benchmark/tools/export_latex.py build/measurements.csv > build/results.tex
+set -e
+gcc -std=gnu11 -O3 -Wall -Wextra -Werror -Iinclude -Isrc -isystem build/dependencies/include \
+  benchmark/typed_name_reuse.c -Lrelease -Wl,-rpath,"$PWD/release" -lkvspace -o build/name_reuse
+for parents in 1 16 256 4096; do
+  for kind in uint64 shared unique; do
+    directory=$(mktemp -d /dev/shm/kvspace-names.XXXXXXXX)
+    taskset -c 2 build/name_reuse "shm://$directory/store" "$parents" "$kind"
+    rm -- "$directory/store" "$directory/store.values.head" "$directory/store.values.body"
+    rmdir "$directory"
+  done
+done > build/reuse.csv
+python3 benchmark/tools/export_latex.py build/measurements.csv build/reuse.csv > build/results.tex
 ```
 
-按机器独立保留输出。论文版导出器检查 148 组各 9 次、版本一致、原始值和除数，无缺项才会生成表格。重建论文现有表格时将输入换成 [117 完整记录](csv/results-kvspace-e9813f7-20261226T061700Z.csv)。小规模的冒烟结果不进入论文。
+按机器独立保留输出。论文版导出器检查 148 组各 9 次、版本一致、原始值和除数，无缺项才会生成表格。名称复用实验每次独立建库，按父目录数和名称策略记录三次整批创建、释放后键区分配前沿相对空目录的增量，单位为字节。重建论文现有表格时将两个输入依次换成 [117 完整记录](csv/results-kvspace-e9813f7-20261226T061700Z.csv)和[名称复用记录](csv/name-reuse-e9813f7.csv)。小规模的冒烟结果不进入论文。
 
 ## 判断边界
 
