@@ -194,29 +194,33 @@ static void t_cross_process(const char *dir) {
 static void test_immediate_reuse(const char *directory) {
   char path[512];
   snprintf(path, sizeof path, "%s/reuse", directory);
-  void *writer = t_open(path, 512);
-  void *reader = t_open(path, 512);
+  const uint64_t capacity = 512;
+  const uint64_t member_body = capacity - 3 * KVSPACE_XVALUE_HEAD_LEN;
+  void *writer = t_open(path, capacity);
+  void *reader = t_open(path, capacity);
   REQUIRE(writer && reader, "open reuse handles");
   uint64_t original, offset;
-  kvspace_anchor_t anchor;
+  kvspace_anchor_t root, anchor;
+  REQUIRE(kvspaceAnchorOf(reader, "/", 1, NULL, KVSPACE_TEXT_LITERAL, &root) == KVSPACE_OK, "default root anchor");
   CHECK(kvspaceMakeIndex(writer, "/frame/", 7, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK, "create frame");
   CHECK(kvspaceResolveOffset(reader, "/frame/", 7, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_OK, "directory has a value");
   CHECK(kvspaceAnchorOf(reader, "/frame/", 7, NULL, KVSPACE_TEXT_LITERAL, &anchor) == KVSPACE_OK, "frame anchor");
-  CHECK(kvspaceRealloc(writer, "x", 1, &anchor, KVSPACE_TEXT_LITERAL, 480, 0, &original) == KVSPACE_OK && original == 0,
+  CHECK(kvspaceRealloc(writer, "x", 1, &anchor, KVSPACE_TEXT_LITERAL, member_body, 0, &original) == KVSPACE_OK && original == 0,
         "fill remaining space at offset zero");
   CHECK(kvspaceResolveOffset(reader, "x", 1, &anchor, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_OK && offset == original,
         "resolve frame member");
   CHECK(kvspaceDeleteTree(writer, "/frame/", 7, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK, "remove frame and its member");
   CHECK(kvspaceRealloc(writer, "/marker", 7, NULL, KVSPACE_TEXT_LITERAL, 0, 0, &offset) == KVSPACE_OK, "reuse directory space");
-  CHECK(kvspaceRealloc(writer, "/new", 4, NULL, KVSPACE_TEXT_LITERAL, 480, 0, &offset) == KVSPACE_OK && offset == original,
+  CHECK(kvspaceRealloc(writer, "new", 3, &root, KVSPACE_TEXT_LITERAL, member_body, 0, &offset) == KVSPACE_OK && offset == original,
         "reuse member before next reader call");
   CHECK(kvspaceResolveOffset(reader, "x", 1, &anchor, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_ANCHOR_INVALID, "directory anchor expired");
   CHECK(kvspaceResolveOffset(reader, "/frame/", 7, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_MISSING, "directory removed");
   CHECK(kvspaceRealloc(writer, "/failed", 7, NULL, KVSPACE_TEXT_LITERAL, 0, 0, &offset) == KVSPACE_BACKEND, "full store");
   CHECK(kvspaceResolveOffset(reader, "/failed", 7, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_MISSING, "no key without value");
   CHECK(kvspaceFree(reader, "/new", 4, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK, "delete from another connection");
-  CHECK(kvspaceRealloc(reader, "/next", 5, NULL, KVSPACE_TEXT_LITERAL, 480, 0, &offset) == KVSPACE_OK && offset == original, "single reuse");
+  CHECK(kvspaceRealloc(reader, "/next", 5, NULL, KVSPACE_TEXT_LITERAL, member_body, 0, &offset) == KVSPACE_OK && offset == original, "single reuse");
   CHECK(kvspaceDeleteTree(writer, "/", 1, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK, "empty store");
+  CHECK(kvspaceResolveOffset(reader, NULL, 0, &root, KVSPACE_KEY_BINARY, &offset) == KVSPACE_ANCHOR_INVALID, "deleted root anchor");
   CHECK(kvspaceRealloc(writer, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, 8, 0, &original) == KVSPACE_OK, "create small value");
   CHECK(kvspaceResolveOffset(reader, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_OK && offset == original, "resolve small value");
   CHECK(kvspaceRealloc(writer, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, 488, 0, &offset) == KVSPACE_BACKEND, "replacement cannot fit");

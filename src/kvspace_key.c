@@ -27,10 +27,6 @@ static key_node_t *node_at(kvspace_t *store, uint32_t number) {
 static uint32_t location(kvspace_t *store, const void *block) {
     return ((const uint8_t *)block - store->keys) / KEY_BLOCK_SIZE;
 }
-void initialize_index(kvspace_t *store) {
-    store->header->used = ROOT_OFFSET + sizeof(key_node_t);
-    *node_at(store, ROOT_NUMBER) = (key_node_t){.depth = 1, .binding = {UNBOUND, UNBOUND}};
-}
 uint32_t key_block_allocate(kvspace_t *store, uint32_t *head, uint64_t bytes) {
     uint32_t number = *head;
     if (number) {
@@ -282,6 +278,13 @@ static int resize_value(kvspace_t *store, key_node_t *node, bool directory, uint
     }
     *result = offset;
     return KVSPACE_OK;
+}
+int initialize_index(kvspace_t *store) {
+    key_node_t *root = node_at(store, ROOT_NUMBER);
+    store->header->used = ROOT_OFFSET + sizeof *root;
+    *root = (key_node_t){.depth = 1, .binding = {UNBOUND, UNBOUND}};
+    uint64_t offset;
+    return resize_value(store, root, true, 0, 0, &offset);
 }
 static uint64_t duplicate_value(kvspace_t *store, uint64_t offset) {
     const uint8_t *source = store->region_data.base + offset;

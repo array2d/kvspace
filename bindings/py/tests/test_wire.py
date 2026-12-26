@@ -34,6 +34,24 @@ class Storage(unittest.TestCase):
             kvspace.free("/x")
             self.assertIsNone(kvspace.get("/x"))
 
+    def test_binary_root(self):
+        root = kvspace_binding.key_encode("/")
+        self.assertEqual(root, b"\x80\x00")
+        self.assertEqual(kvspace_binding.key_to_text(root), "/")
+        self.assertEqual(len(kvspace_binding.key_decode(root)), 0)
+        with self.assertRaises(ValueError):
+            kvspace_binding.key_to_text(b"")
+        with kvspace_binding.KVSpace(self.address) as kvspace:
+            anchor = kvspace.anchor_of(root)
+            self.assertEqual(kvspace.list(root), [])
+            kvspace.set("a", root, anchor=anchor)
+            self.assertEqual(kvspace.list(root), ["a"])
+            self.assertEqual(kvspace.list(root), kvspace.list("/"))
+            self.assertEqual(kvspace.resolve_offset(b"", anchor), kvspace.resolve_offset("/"))
+            self.assertEqual(kvspace.get("/a")[kvspace_binding.KVSPACE_XVALUE_HEAD_LEN:], root)
+        with kvspace_binding.KVSpace(self.address) as reopened:
+            self.assertEqual(reopened.resolve_offset("a", anchor), reopened.resolve_offset("/a"))
+
     def test_anchor_and_key_formats(self):
         with kvspace_binding.KVSpace(self.address) as kvspace:
             kvspace.make_index("/model/")
