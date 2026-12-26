@@ -32,7 +32,6 @@ static void promote(void *store, const char *directory, const kvspace_anchor_t *
     kvspace_anchor_t current;
     assert(!kvspaceAnchorOf(store, directory, strlen(directory), NULL, KVSPACE_TEXT_LITERAL, &current));
     assert(current.node_offset == anchor->node_offset);
-    assert(kvspaceFree(store, "", 0, anchor, KVSPACE_TEXT_LITERAL) == KVSPACE_HAS_CHILDREN);
     for (int number = 0; number < 64; number++) {
         char suffix[] = {(char)('A' + number), 'x', 0};
         verify_member(store, directory, anchor, suffix, KVSPACE_OK, offsets[number]);
@@ -155,10 +154,11 @@ int main(void) {
     snprintf(address, sizeof address, "shm://%s/store", directory);
     kvspaceTestSetDataSize(1u << 21);
     void *store = kvspaceConnect(address);
-    assert(store && !kvspaceMakeIndex(store, "/", 1, NULL, KVSPACE_TEXT_LITERAL));
+    assert(store);
     kvspace_anchor_t root, anchor;
     assert(!kvspaceAnchorOf(store, "/", 1, NULL, KVSPACE_TEXT_LITERAL, &root));
     promote(store, "/", &root);
+    assert(!kvspaceFree(store, "", 0, &root, KVSPACE_TEXT_LITERAL));
     reject(store, &root, ".kvspace-meta/blocked", KVSPACE_INVALID);
     assert(!kvspaceMakeIndex(store, "/frameX/", 8, NULL, KVSPACE_TEXT_LITERAL));
     assert(!kvspaceAnchorOf(store, "/frameX/", 8, NULL, KVSPACE_TEXT_LITERAL, &anchor));
@@ -177,6 +177,7 @@ int main(void) {
     assert(anchor.node_offset == expired.node_offset && anchor.epoch != expired.epoch);
     reject(store, &expired, "name", KVSPACE_ANCHOR_INVALID);
     assert(!kvspaceRealloc(store, "name", 4, &anchor, KVSPACE_TEXT_LITERAL, 8, 0, &offset));
+    assert(kvspaceFree(store, "", 0, &anchor, KVSPACE_TEXT_LITERAL) == KVSPACE_HAS_CHILDREN);
     assert(!kvspaceRealloc(store, "", 0, &anchor, KVSPACE_TEXT_LITERAL, 512, 0, &previous));
     verify_member(store, "/frameX/", &anchor, "", KVSPACE_OK, previous);
     assert(!kvspaceRealloc(store, "name", 4, &anchor, KVSPACE_TEXT_LITERAL, 4, 0, &previous) && previous == offset);
@@ -241,10 +242,12 @@ int main(void) {
     assert(!kvspaceResolveOffset(store, "/frameY/new", 11, NULL, KVSPACE_TEXT_LITERAL, &offset));
     assert(!kvspaceFree(store, "/frameY/new", 11, NULL, KVSPACE_TEXT_LITERAL));
     assert(!kvspaceTestNameReferences(store, "new"));
-    assert(!kvspaceFree(store, "/frameY/", 8, NULL, KVSPACE_TEXT_LITERAL));
-    assert(!kvspaceFree(store, "/frameX/", 8, NULL, KVSPACE_TEXT_LITERAL));
     assert(!kvspaceFree(store, "", 0, &root, KVSPACE_TEXT_LITERAL));
-    reject(store, &root, "x", KVSPACE_ANCHOR_INVALID);
+    reject(store, &anchor, "x", KVSPACE_ANCHOR_INVALID);
+    assert(!kvspaceTestNameReferences(store, "frameX") && !kvspaceTestNameReferences(store, "frameY"));
+    assert(!kvspaceRealloc(store, "x", 1, &root, KVSPACE_TEXT_LITERAL, 8, 0, &offset));
+    verify_member(store, "/", &root, "x", KVSPACE_OK, offset);
+    assert(!kvspaceFree(store, "x", 1, &root, KVSPACE_TEXT_LITERAL));
     test_name_reuse(store, address);
     test_copy_failure(store);
     test_name_exhaustion(address);

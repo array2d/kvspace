@@ -220,12 +220,13 @@ static void test_immediate_reuse(const char *directory) {
   CHECK(kvspaceFree(reader, "/new", 4, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK, "delete from another connection");
   CHECK(kvspaceRealloc(reader, "/next", 5, NULL, KVSPACE_TEXT_LITERAL, member_body, 0, &offset) == KVSPACE_OK && offset == original, "single reuse");
   CHECK(kvspaceDeleteTree(writer, "/", 1, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK, "empty store");
-  CHECK(kvspaceResolveOffset(reader, NULL, 0, &root, KVSPACE_KEY_BINARY, &offset) == KVSPACE_ANCHOR_INVALID, "deleted root anchor");
-  CHECK(kvspaceRealloc(writer, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, 8, 0, &original) == KVSPACE_OK, "create small value");
+  CHECK(kvspaceResolveOffset(reader, NULL, 0, &root, KVSPACE_KEY_BINARY, &offset) == KVSPACE_OK, "root anchor survives clearing");
+  CHECK(kvspaceRealloc(writer, "grow", 4, &root, KVSPACE_TEXT_LITERAL, 8, 0, &original) == KVSPACE_OK, "create through original root anchor");
   CHECK(kvspaceResolveOffset(reader, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_OK && offset == original, "resolve small value");
-  CHECK(kvspaceRealloc(writer, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, 488, 0, &offset) == KVSPACE_BACKEND, "replacement cannot fit");
+  const uint64_t replacement_body = member_body - 8;
+  CHECK(kvspaceRealloc(writer, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, replacement_body + 1, 0, &offset) == KVSPACE_BACKEND, "replacement cannot fit");
   CHECK(kvspaceResolveOffset(reader, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_OK && offset == original, "retain original pair");
-  CHECK(kvspaceRealloc(writer, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, 472, 0, &offset) == KVSPACE_OK && offset != original, "replace value");
+  CHECK(kvspaceRealloc(writer, "/grow", 5, NULL, KVSPACE_TEXT_LITERAL, replacement_body, 0, &offset) == KVSPACE_OK && offset != original, "replace value");
   CHECK(kvspaceRealloc(writer, "/other", 6, NULL, KVSPACE_TEXT_LITERAL, 8, 0, &offset) == KVSPACE_OK && offset == original, "reuse replaced space");
   t_close(reader);
   t_close(writer);

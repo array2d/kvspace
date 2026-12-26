@@ -490,6 +490,7 @@ fn print_help() {
     println!("  del <key>...       删除键");
     println!("  deltree <path>     删除整棵子树");
     println!("  clear              清空存储");
+    println!("共享内存中，del /、deltree / 和 clear 会删除所有子孙键，保留根目录的值和锚点。");
     println!("普通数字段按父目录中的实际类型解析。例如 /vthread/3 可匹配 /vthread/@uint32:3。");
     println!("多个类型匹配时退出码为 2，不执行命令。末尾 / 表示目录。");
     println!("严格文本中 3 是字符串，@uint32:3 是整数。字面名字 @uint32:3 写作 %40uint32:3，百分号写作 %25。");
@@ -566,7 +567,7 @@ fn main() {
         "deltree" | "clear" => {
             let key = paths.first().map_or("/", String::as_str);
             if command == "clear" {
-                eprintln!("清空整个 KVSpace，无法恢复");
+                eprintln!("清空根目录，已删除的内容无法恢复");
             }
             check(unsafe { (store.delete_tree)(store.handle, key.as_ptr(), key.len() as u64, null(), KVSPACE_TEXT_STRICT) }, command);
         }

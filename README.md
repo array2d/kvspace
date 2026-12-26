@@ -28,6 +28,8 @@ Combine integer indices, named fields, scalars and tensors to store configuratio
 
 Every new space starts with a bound root directory `/`. Absolute paths start there by default. You can also take `root = db.anchor_of("/")` immediately and use relative paths such as `db.xvalue("model/weight", anchor=root)`.
 
+Both `kvspaceFree` and `kvspaceDeleteTree` on `/` clear **all descendants**. The root keeps its value, attributes, offset and anchors. Anchors to removed directories expire. For any other nonempty directory, `kvspaceFree` returns `KVSPACE_HAS_CHILDREN`.
+
 The absolute root has zero segments and encodes as two bytes, `80 00` in hexadecimal. This marker is valid only as a complete path without an anchor. An empty binary key requires an anchor and addresses that anchor itself, including when the anchor points to the root.
 
 ## Try it with two processes

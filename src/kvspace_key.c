@@ -303,7 +303,7 @@ static void sweep(kvspace_t *store, key_node_t *base, bool remove, bool reclaim)
             node = node_at(store, node->first);
         for (;;) {
             uint32_t parent = node->parent, next = node->next;
-            if (remove) {
+            if (remove && parent) {
                 for (unsigned kind = 0; kind < 2; ++kind)
                     if (node->binding[kind] != UNBOUND)
                         replace_binding(store, node, kind, UNBOUND);
@@ -498,14 +498,11 @@ static int modify(kvspace_t *store, const segment_path_t *path, enum modificatio
         return status;
     key_node_t *node;
     status = locate(store, path, operation == RESIZE || operation == CREATE_DIRECTORY, &node);
-    if (operation == DELETE_TREE) {
-        if (!status)
-            sweep(store, node, true, true);
-        else if (status == KVSPACE_MISSING)
-            status = KVSPACE_OK;
-    } else if (!status) {
+    if (!status) {
         bool bound = node->binding[directory] != UNBOUND;
-        if (operation == RELEASE) {
+        if (operation == DELETE_TREE || (operation == RELEASE && !node->parent)) {
+            sweep(store, node, true, true);
+        } else if (operation == RELEASE) {
             if (!bound)
                 status = KVSPACE_MISSING;
             else if (directory && node->live_children)
@@ -519,7 +516,8 @@ static int modify(kvspace_t *store, const segment_path_t *path, enum modificatio
             if (status)
                 prune(store, node);
         }
-    }
+    } else if (operation == DELETE_TREE && status == KVSPACE_MISSING)
+        status = KVSPACE_OK;
     index_leave(store, true);
     return status;
 }
