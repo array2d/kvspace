@@ -589,7 +589,6 @@ static void test_binary_root(void *store) {
         assert(length == sizeof root && !memcmp(encoded, root, length));
     }
     kvspace_anchor_t absolute, binary;
-    assert(!kvspaceMakeIndex(store, "/", 1, NULL, KVSPACE_TEXT_LITERAL));
     assert(!kvspaceResolveOffset(store, "/", 1, NULL, KVSPACE_TEXT_STRICT, &offset));
     assert(!kvspaceResolveOffset(store, root, sizeof root, NULL, KVSPACE_KEY_BINARY, &found) && found == offset);
     assert(kvspaceResolveOffset(store, NULL, 0, NULL, KVSPACE_KEY_BINARY, &found) == KVSPACE_INVALID);

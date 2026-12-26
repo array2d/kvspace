@@ -145,9 +145,9 @@ static kvspace_t *open_shared_memory_store(const char *path, size_t data_size) {
         store->header->key_region_size = key_region_size;
         store->header->allocator_head_size = allocator_head_size;
         store->header->value_region_size = data_size;
-        initialize_index(store);
         if (nestedslotboxmalloc_initialize(store->region_header.base, allocator_head_size, data_size,
-                                           NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) != 0) {
+                                           NESTEDSLOTBOXMALLOC_SEPARATE, NESTEDSLOTBOXMALLOC_BIN_PACKING) != 0 ||
+            initialize_index(store) != KVSPACE_OK) {
             errno = EIO;
             goto fail;
         }

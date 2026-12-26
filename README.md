@@ -26,7 +26,9 @@ assert struct.unpack_from("<f", view.body, 4)[0] == 2
 
 Combine integer indices, named fields, scalars and tensors to store configuration, weights and optimizer state in one tree.
 
-The absolute root `/` has zero segments and encodes as two bytes, `80 00` in hexadecimal. This marker is valid only as a complete path without an anchor. An empty binary key requires an anchor and addresses that anchor itself, including when the anchor points to the root.
+Every new space starts with a bound root directory `/`. Absolute paths start there by default. You can also take `root = db.anchor_of("/")` immediately and use relative paths such as `db.xvalue("model/weight", anchor=root)`.
+
+The absolute root has zero segments and encodes as two bytes, `80 00` in hexadecimal. This marker is valid only as a complete path without an anchor. An empty binary key requires an anchor and addresses that anchor itself, including when the anchor points to the root.
 
 ## Try it with two processes
 
