@@ -2,7 +2,12 @@ use kvspace::{attribute, binary_path, path_from_binary, KVSpace, HEAD_LENGTH, KV
 
 #[test]
 fn typed_paths() {
+    assert_eq!(binary_path("/").unwrap(), [0x80, 0]);
+    assert_eq!(binary_path("/a").unwrap(), [0x11, b'a']);
+    assert_eq!(binary_path("/a/").unwrap(), [0x91, b'a']);
+    assert_eq!(binary_path("/@uint8:47/").unwrap(), [0x86, 47]);
     for path in [
+        "/",
         "/x/@int64:65",
         "/x/65",
         "/x/%40int64:65",
@@ -11,6 +16,12 @@ fn typed_paths() {
         assert_eq!(path_from_binary(&binary_path(path).unwrap()), path);
     }
     assert!(binary_path("/x/@uint8:256").is_err());
+}
+
+#[test]
+#[should_panic]
+fn empty_binary_is_not_an_absolute_path() {
+    path_from_binary(&[]);
 }
 
 #[test]
