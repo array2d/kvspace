@@ -52,6 +52,35 @@ class Storage(unittest.TestCase):
         with kvspace_binding.KVSpace(self.address) as reopened:
             self.assertEqual(reopened.resolve_offset("a", anchor), reopened.resolve_offset("/a"))
 
+    def test_clear_root(self):
+        with kvspace_binding.KVSpace(self.address) as space:
+            space.set("/", b"root", bytes([9, 2, 0, 17, 18]))
+            root = space.anchor_of("/")
+            offset = space.resolve_offset("/")
+            value = space.get("/")
+            binary = kvspace_binding.key_encode("/")
+            segments = kvspace_binding.key_decode(binary)
+            for remove in (space.free, space.delete_tree):
+                for key, anchor in (("/", None), (binary, None), (segments, None), (b"", root)):
+                    space.make_index("/child/")
+                    child = space.anchor_of("/child/")
+                    space.set("child", b"leaf", anchor=root)
+                    space.set("@uint32:3/nested", b"data", anchor=child)
+                    with self.assertRaises(OSError) as error:
+                        space.free(b"", anchor=child)
+                    self.assertEqual(error.exception.errno, errno.ENOTEMPTY)
+                    remove(key, anchor=anchor)
+                    self.assertEqual(space.list("/"), [])
+                    with self.assertRaises(OSError) as error:
+                        space.resolve_offset(b"", child)
+                    self.assertEqual(error.exception.errno, errno.ESTALE)
+                    remove(key, anchor=anchor)
+                    self.assertEqual(space.resolve_offset(b"", root), offset)
+                    self.assertEqual(space.get("/"), value)
+        with kvspace_binding.KVSpace(self.address) as reopened:
+            self.assertEqual(reopened.get(b"", root), value)
+            self.assertEqual(reopened.list("/"), [])
+
     def test_anchor_and_key_formats(self):
         with kvspace_binding.KVSpace(self.address) as kvspace:
             kvspace.make_index("/model/")
