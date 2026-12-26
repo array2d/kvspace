@@ -676,6 +676,73 @@ static void test_key_formats(void *store) {
     assert(!kvspaceDeleteTree(store, "/right/", 7, NULL, KVSPACE_TEXT_LITERAL));
 }
 
+static void test_typed_siblings(void *store, const char *address) {
+    static const char *const names[] = {
+        "3", "%40uint32:3", "@int8:3", "@uint8:3", "@int32:3", "@uint32:3", "@uint64:3",
+        "@float32.e8m23:0x40400000", "@float64.e11m52:0x4008000000000000",
+        "@float32.e8m23:0x00000000", "@float32.e8m23:0x80000000",
+        "@float32.e8m23:0x7FC00001", "@float32.e8m23:0x7FC00002", "@bool:true", "@uint8:1"
+    };
+    enum { count = sizeof names / sizeof names[0] };
+    kvspace_anchor_t parent;
+    assert(!kvspaceMakeIndex(store, "/typed/", 7, NULL, KVSPACE_TEXT_STRICT));
+    assert(!kvspaceAnchorOf(store, "/typed/", 7, NULL, KVSPACE_TEXT_STRICT, &parent));
+    void *reader = kvspaceConnect(address);
+    assert(reader);
+    uint64_t offsets[count], found, length, segments;
+    uint8_t binary[64], bytes[512];
+    kvspace_segment_t members[count + 1];
+    for (unsigned index = 0; index < count; ++index) {
+        assert(!kvspaceRealloc(store, names[index], strlen(names[index]), &parent,
+                               KVSPACE_TEXT_STRICT, sizeof index, 0, &offsets[index]));
+        memcpy(kvspaceXvalueInProcessAddress(store) + offsets[index] + KVSPACE_XVALUE_HEAD_LEN,
+               &index, sizeof index);
+    }
+    assert(!kvspaceResolveOffset(reader, "@uint32:3", 9, &parent, KVSPACE_TEXT_LITERAL, &found));
+    assert(found == offsets[1]);
+    assert(!kvspaceMakeIndex(store, "@uint32:3/", 10, &parent, KVSPACE_TEXT_STRICT));
+    kvspace_anchor_t child;
+    assert(!kvspaceAnchorOf(reader, "@uint32:3/", 10, &parent, KVSPACE_TEXT_STRICT, &child));
+    assert(!kvspaceRealloc(store, "nested", 6, &child, KVSPACE_TEXT_LITERAL, 4, 0, &found));
+    kvspace_listing_t listing = {.members = members, .member_capacity = count + 1,
+                                 .data = bytes, .data_capacity = sizeof bytes};
+    assert(!kvspaceListMembers(reader, NULL, 0, &parent, KVSPACE_KEY_SEGMENTS, &listing));
+    assert(listing.count == count + 1);
+    unsigned seen[count] = {0}, directories = 0;
+    for (unsigned index = 0; index < listing.count; ++index) {
+        assert(!kvspaceResolveOffset(reader, &members[index], 1, &parent, KVSPACE_KEY_SEGMENTS, &found));
+        if (members[index].directory) {
+            assert(members[index].type == KVSPACE_UINT32 && found != offsets[5]);
+            ++directories;
+            continue;
+        }
+        unsigned value;
+        memcpy(&value, kvspaceXvalueInProcessAddress(reader) + found + KVSPACE_XVALUE_HEAD_LEN, sizeof value);
+        assert(value < count && !seen[value]++ && found == offsets[value]);
+    }
+    assert(directories == 1);
+    assert(!kvspaceFree(store, "@uint32:3", 9, &parent, KVSPACE_TEXT_STRICT));
+    assert(!kvspaceResolveOffset(reader, "nested", 6, &child, KVSPACE_TEXT_LITERAL, &found));
+    assert(!kvspaceDeleteTree(store, "@uint32:3/", 10, &parent, KVSPACE_TEXT_STRICT));
+    assert(!kvspaceMakeIndex(store, "@uint32:3/", 10, &parent, KVSPACE_TEXT_STRICT));
+    assert(kvspaceResolveOffset(reader, "nested", 6, &child, KVSPACE_TEXT_LITERAL, &found) == KVSPACE_ANCHOR_INVALID);
+    for (unsigned index = 0; index < count; ++index) {
+        assert(seen[index] == 1);
+        assert(!kvspaceKeyEncode(names[index], strlen(names[index]), &parent, KVSPACE_TEXT_STRICT,
+                                 binary, sizeof binary, &length));
+        kvspace_segment_t segment;
+        assert(!kvspaceKeyDecode(binary, length, &parent, KVSPACE_KEY_BINARY, &segment, 1, &segments));
+        assert(segments == 1);
+        int expected = index == 5 ? KVSPACE_MISSING : KVSPACE_OK;
+        assert(kvspaceResolveOffset(reader, binary, length, &parent, KVSPACE_KEY_BINARY, &found) == expected);
+        assert(expected || found == offsets[index]);
+        assert(kvspaceResolveOffset(reader, &segment, 1, &parent, KVSPACE_KEY_SEGMENTS, &found) == expected);
+        assert(expected || found == offsets[index]);
+    }
+    assert(!kvspaceDeleteTree(store, "/typed/", 7, NULL, KVSPACE_TEXT_STRICT));
+    kvspaceClose(reader);
+}
+
 int main(void) {
     char path[] = "/tmp/kvspace-key-lookup-XXXXXX";
     char *dir = mkdtemp(path);
@@ -691,6 +758,7 @@ int main(void) {
         return 1;
     }
     test_encoding();
+    test_typed_siblings(h, dsn);
     test_binary_operations(h);
     test_key_formats(h);
     test_name_tree(h);
