@@ -1,6 +1,3 @@
 \section{Conclusion}
-\label{section:conclusion}
 
-A directory anchor preserves a search starting point across changes to both the index and its bindings. A value offset lasts only as long as the allocation it selects. Keeping these lifetimes separate lets a runtime reuse a prefix while disposing of frame contents immediately after the last access.
-
-Most measured savings came from reusing the prefix within an invocation. A single acquisition per frame captured nearly all of the gain in the repeated-name workload. Permanent retention is harder to justify. Even shared scans traverse old branches, and both external controls completed the single-directory exchange faster. A useful next experiment would preserve issued directory endpoints while pruning empty unanchored branches, then measure retained space and scan cost on a runtime trace with changing names.
+A typed path gives a shared-memory client a precise answer to a practical question. After enumerating a directory, it can address the same bound member without guessing how another process printed the name. In the measured mixed directory, carrying the type in each node reduced storage growth and mutation time compared with application-level string tags. ETS led the native point comparisons. Directory reuse paid off in a two-process frame, and a short-lived offset cache helped further. Continuous scans exposed the main limit of this design for concurrent use. Reducing the interval during which enumeration excludes unrelated writers is a concrete next step.

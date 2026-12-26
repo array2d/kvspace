@@ -1,22 +1,12 @@
 \section{Related work}
-\label{section:related}
 
-\paragraph{Relative addresses.}
-Boost.Interprocess provides \sourcepath{offset_ptr} for objects mapped at different virtual addresses~\cite{boost}. It records a displacement relative to the pointer object. KVSpace measures a value displacement from a designated region base. That choice lets a client transmit the number independently of the address of the field holding it, provided the application keeps that exact allocation live through the receiver’s last access.
+\paragraph{Typed names.}
+FoundationDB's tuple layer encodes typed components into an ordered byte string and supports prefix ranges~\cite{foundation}. It offers a useful way to distinguish structures such as a numeric identifier followed by a field name. KVSpace uses typed components as independently indexed children. Its binary input need not preserve numeric sort order, and a parent can enumerate the next components directly. Exact term equality in ETS~\cite{ets} is another precedent for avoiding accidental numeric coercion. SQLite and Tarantool illustrate why a declaration that an index accepts several types is insufficient to specify its equality relation~\cite{sqlite,tarantool}.
 
-\paragraph{Directory identity and lookup.}
-A Linux directory file descriptor anchors \texttt{openat} to an opened directory across renames~\cite{relative}. Removing the directory and creating another at its former name leaves the descriptor associated with the original object. An anchor in the revisions measured here follows the retained path endpoint and can see new bindings at the same name. KVSpace offers no rename operation.
+\paragraph{Relative access.}
+Linux pathname lookup consults cached directory entries keyed by parent and component~\cite{dcache}. A directory file descriptor lets \key{openat} start from an already resolved directory~\cite{relative}. These interfaces motivate a distinction between locating a parent and naming an object below it. The KVSpace anchor identifies one directory binding within a store. Releasing that binding invalidates the anchor, whereas a held file descriptor has its own reference lifetime. An inode alone does not encode the parent and component relationship.
 
-Table~\ref{table:directories} separates the Linux virtual filesystem's cache from directory organization. A dcache hit can satisfy a component lookup before the filesystem searches its own index~\cite{dcache}. On tmpfs the kernel retains the live name entries themselves and uses a separate iteration position for each~\cite{tmpfs}. This matters for a shallow listing over a deep tree. In KVSpace a call that emits only \texttt{42/} can still lock nodes below \texttt{42/}.
+\paragraph{Index layout and lifetime.}
+ART adapts its branch representation to the number of distinct next bytes~\cite{art}. KVSpace uses that property for the string pool and a separate choice of chain or hash buckets for a directory. The distinction matters for scalar keys, which never enter the name pool. Address-independent offsets solve relocation across mappings~\cite{boost}. Safe concurrent reclamation is a separate problem, addressed in other designs by mechanisms such as hazard pointers~\cite{hazard}. Our frame protocol instead establishes an explicit end to direct access before release.
 
-\paragraph{Indexing names in memory.}
-XFS adapts its directory representation to size~\cite{xfs}. An indexed ext4 directory uses its HTree to select blocks by hash~\cite{htree}. For KVSpace the corresponding design question is how many cache lines and dependent loads a lookup needs after it reaches a parent. A caller can retain the parent coordinate while the representation of the children changes. Any such optimization must preserve component boundaries and verify the complete member name before returning a value offset.
-
-\paragraph{Adaptive indexes.}
-Leis, Kemper, and Neumann adapt radix node sizes to local fan-out and compress common prefixes~\cite{art}. KVSpace uses the four node capacities and adds an externally reusable directory coordinate. It retains old nodes as forwarding locations. Optimistic lock coupling and read-optimized write exclusion address concurrent traversal of adaptive indexes~\cite{concurrent}. Here an application may also retain a starting point across calls and bypass an ancestor that a concurrent operation is deleting. We pay for that choice with persistent index space and locks on physical subtrees.
-
-\paragraph{Direct views of mapped data.}
-The Lightning Memory-Mapped Database (LMDB) also returns views into mapped storage. Its public interface ties the validity of returned data to a subsequent update or the end of a transaction~\cite{lmdb}. KVSpace exposes a writable region and offsets. It gives clients control over payload access and places greater responsibility on them to coordinate that access. The relevant comparison is the lifetime of the view and who may modify it.
-
-\paragraph{Reclamation.}
-Read-copy-update lets readers finish before reuse~\cite{rcu}. Hazard pointers publish individual objects that may still be accessed~\cite{hazard}. Both address a problem that KVSpace delegates to its clients. The runtime must know when a value can be removed. A successful point lookup records no outstanding reference to the returned allocation. A writer can recycle it as soon as application-level access ends. A monitor requiring independent reads across arbitrary deletions would need additional synchronization or a different interface.
+The contribution here is the combination of segment-level identity, direct typed enumeration and relative allocation, together with measurements separating the costs of those choices. Numeric keys, relative lookup and string interning all have prior uses.

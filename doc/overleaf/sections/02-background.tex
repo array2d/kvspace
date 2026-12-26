@@ -1,54 +1,20 @@
-\section{What a reference means}
-\label{section:references}
+\section{What makes two paths equal?}
+\label{sec:identity}
 
-Let $S$ denote one store and $t$ an instant at which its index is stable. A successful lookup of key $k$ yields a byte offset $o$ in the value region. Process $p$ maps this region at $B_p$. With an active mapping and a live allocation, the addresses of the record and its payload are
-\begin{equation}
-\label{equation:address}
-\begin{aligned}
-D_{S,t}(k)&=o,\\
-\operatorname{record}_p(o)&=B_p+o,\\
-\operatorname{payload}_p(o)&=B_p+o+16.
-\end{aligned}
-\end{equation}
-The 16-byte difference is the value header. Neither $p$ nor $B_p$ appears in the directory binding. If $D_{S,t'}(k)$ changes, the arithmetic still produces an address for $o$. It gives no evidence about who now owns those bytes.
+Let a segment $s=(t,b)$ consist of a type code and an ordered sequence of payload bytes. Let $D$ be the parent directory in one store. Define the child identity and terminal binding by
+\[
+  C = \operatorname{child}(D,t,|b|,b),\qquad
+  B = \operatorname{binding}(C,k).
+\]
+The kind $k$ selects the leaf or directory binding. Equality requires the same parent, type, length and bytes. A hash match alone cannot establish identity. A path applies this rule successively from the root or from a supplied directory. All nonterminal components select the directory side. An empty suffix refers to the starting directory.
 
-\begin{table}[t]
-\caption{Choosing a reference for a client. Each row assumes the same store. Rebuilding a store invalidates its old numeric references.}
-\label{table:references}
-\centering\small
-\renewcommand{\arraystretch}{1.12}
-\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{.65\columnwidth}@{}}
-\toprule
-Reference & Conditions for reuse \\
-\midrule
-Directory anchor & Resolve a suffix again to select its current binding. \\
-Local pointer & Protect the value and keep the mapping open. \\
-Path & Resolve again to observe replacement or removal. \\
-Value offset & Exclude deletion, replacement, and conflicting writes from lookup through last access. \\
-\bottomrule
-\end{tabular}
-\end{table}
+\paragraph{Why type belongs to the key.}
+A value can change representation as an object is resized. Its address in the tree must still be computable before the value is found. Attaching a numeric type only to the body leaves lookup unable to distinguish two otherwise identical names. With the type in the segment, the lookup itself separates signed from unsigned, and 32-bit from 64-bit, even for the same mathematical integer. A caller with a schema that treats these as equal must normalize its names before insertion.
 
-\paragraph{A tree in shared memory.}
-KVSpace gives processes a common namespace over memory they already map. A lookup in \texttt{/agent/42/} selects a direct member such as \texttt{step}. Listing \texttt{/agent/} returns \texttt{42/} once, regardless of how many names lie below it. These boundaries belong to the namespace. A compressed radix edge can span several components in the measured implementation. After lookup the process reads or writes the record at its local address. No per-member file open, payload transfer or durability protocol is required.
+There are 17 codes. Strings are nonempty sequences of bytes excluding NUL and slash. They undergo no Unicode normalization. A Boolean occupies one byte with value zero or one. Signed and unsigned integers have widths 8, 16, 32 and 64 bits. The seven floating formats use exponent and mantissa widths of $(4,3)$, $(5,2)$, $(5,10)$, $(8,7)$, $(8,23)$, $(11,52)$ and $(15,112)$. Scalar payloads use little-endian order. A scalar may contain a zero byte or a slash byte. An arbitrary byte array has no key type.
 
-\begin{table*}[t]
-\caption{Directory mechanisms in Linux 6.8 and the measured KVSpace implementation, ordered by name. The Linux directory entry cache (dcache) serves all three filesystems. The rows compare design choices at different layers.}
-\label{table:directories}
-\centering\small
-\renewcommand{\arraystretch}{1.13}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.155\textwidth}>{\raggedright\arraybackslash}p{.37\textwidth}>{\raggedright\arraybackslash}p{.425\textwidth}@{}}
-\toprule
-Mechanism & How a component is found & Consequence for a memory-resident directory \\
-\midrule
-dcache~\cite{dcache} & A parent dentry and a component name identify a cached result, including a possible miss. & Starting at a known parent saves an ancestor walk. An absence cached there must be invalidated on creation. \\
-ext4 HTree~\cite{htree} & A name hash routes lookup to candidate leaf blocks. Matching names resolves collisions. & A compact selector can narrow the search, but the directory must still distinguish different names with the same hash. \\
-KVSpace~\cite{kvspace} & A root or an anchor starts a bytewise walk to a binding in the shared tree. & The result is a record offset. Enumerating direct members can still visit retained paths that have lost their bindings. \\
-tmpfs~\cite{tmpfs} & The filesystem pins live dentries and tracks per-directory positions for enumeration. & A directory can enumerate its own entries without visiting the contents of child directories. \\
-XFS~\cite{xfs} & Small directories fit in the inode. Larger formats add a hash index whose entries point to name records. & A small directory can keep its entries close to the parent and add an auxiliary index as it grows. \\
-\bottomrule
-\end{tabular}
-\end{table*}
+\paragraph{Floating-point identity.}
+The implementation compares bit patterns under the selected format. For binary32, positive and negative zero occupy different paths. Repeating the same NaN payload resolves the same object. Changing the payload selects another name. This equivalence is reflexive even for NaNs and avoids arithmetic conversions during traversal. It has no implication for numeric ordering. A client wanting equality under floating-point arithmetic must choose its own treatment of zeros and NaNs.
 
-\paragraph{Trust and synchronization.}
-All participants must agree on the layout, byte order, and synchronization rules. Distinct paths can share index nodes. The library coordinates index operations. Clients protect each value through its last use. A process with access to the mapping can overwrite another process's data. Names provide organization and lookup. They do not enforce access control. We assume trusted clients and external synchronization of value lifetimes and conflicting accesses. Table~\ref{table:references} summarizes what a client can retain.
+\paragraph{Structural prefixes.}
+Creating a deep key can introduce intermediate nodes without allocating values for all prefixes. Such a prefix can appear as a directory during traversal because it leads to live descendants. It cannot supply an anchor or a value offset until its directory binding exists. This distinction is essential to the round-trip rule. Every bound key has a value, including an explicitly created directory with a zero-length body. A routing node alone is not a bound key.

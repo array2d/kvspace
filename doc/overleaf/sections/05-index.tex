@@ -1,59 +1,17 @@
-\section{How an anchor survives index growth}
-\label{section:index}
+\section{Searching and changing directories}
 
-An anchor stores an index node's byte offset, the observed name-change counter, the prefix depth in bytes, and a flag identifying a directory. A client obtains it from an explicitly bound directory. The field named \texttt{epoch} records a sample of the counter. An unrelated creation can change it. The engine uses the endpoint and depth to resume a search regardless of the sampled count.
+\paragraph{Small and large directories.}
+The tree stores a sibling chain for each directory. A lookup in a small directory walks that chain and compares type, length and payload. When inserting a seventh distinct child the parent builds a 16-bucket table. The table doubles when the prior capacity is full. A hash incorporates type, length and bytes. A bucket selects a collision chain, and an exact comparison decides the match. Removing a child from five physical children drops the table as the count falls to four. Larger tables can stay allocated after partial shrinkage. A table resize changes the parent's child index without moving its child nodes.
 
-\subsection{Traversing bytes}
+Let $d$ be the number of supplied segments, $b$ their total payload length, and $c_i$ the number of candidates examined at level $i$. In addition to validation and hashing, traversal pays for $\sum_i c_i$ metadata checks and any bytes compared on matching candidates. With short collision chains this approximates work proportional to $d+b$. Adversarial collisions can raise the comparison cost. An anchor removes the skipped prefix from this computation. It leaves the last directory's candidates and synchronization costs intact.
 
-KVSpace compresses up to ten bytes of common prefix into each node. On long unbranched paths, a node consumes ten prefix bytes and uses the next byte to select a child. A partial match during insertion splits the prefix. If the new key ends at the split, the new parent can hold the binding itself. This permits a directory to hold a value alongside its children.
+\paragraph{Two forms of reuse.}
+An anchor records a directory's node offset, depth, epoch and flags. A bound directory receives an epoch from the store's generation counter. A relative operation checks the supplied location, alignment, flags, depth and nonzero epoch before walking the suffix. Releasing the directory clears its epoch. Recreating the same name issues a new one, even if the same blocks are reused. Rebuilding buckets or replacing a still-bound directory's value need not invalidate its anchor. Callers must keep anchors associated with the store that issued them. They carry no globally unique store identifier.
 
-The adaptive radix tree changes representation as the number of children grows (Table~\ref{table:nodes}). For a key of length $L$ the work in a traversal is $O(L)$ at fixed maximum fan-out, excluding retries and mapping changes. An anchor removes the need to traverse and validate the full prefix again. The engine validates the suffix and checks that the stored depth matches the endpoint. An empty suffix selects the directory itself.
+In contrast, a value offset points directly at an allocation. It can be cached only while an application prevents release and relocation. Its validity does not follow from the parent's epoch. This distinction matters for code that recreates the same frame repeatedly. A parent anchor can stay valid across frames, while cached offsets have to be discarded at the end of each protected interval.
 
-\begin{table}[t]
-\caption{Node sizes for the measured 64-bit build. Every node includes a 32-byte common header, including an eight-byte lock word. The index rounds each node up to a whole number of 112-byte units.}
-\label{table:nodes}
-\centering\small
-\begin{tabular}{@{}r l r r@{}}
-\toprule
-Children & Edge lookup & Bytes & Units \\
-\midrule
-4 & Linear search & 56 & 1 \\
-16 & Linear search & 112 & 1 \\
-48 & Byte-to-slot table & 480 & 5 \\
-256 & Direct indexing & 1,056 & 10 \\
-\bottomrule
-\end{tabular}
-\end{table}
+\paragraph{Removal.}
+A leaf release clears one binding. A directory release with live children fails. A subtree deletion walks descendants and clears both kinds of binding at every visited node, including the starting node. It therefore also removes a co-located leaf. Applications wanting to remove only that leaf use the single-binding operation. When a node has neither bindings nor children, pruning unlinks it from its parent and the collision chain, releases any name reference and returns the block to a free list. Pruning continues upward until it reaches a necessary ancestor. This design can reuse memory without preserving every historical path.
 
-\subsection{Forwarding one coordinate}
-
-The root occupies unit zero at byte offset eight. A null anchor argument starts there. A zero-filled anchor is invalid. A writer appends a node of $s$ bytes by advancing a shared cursor by $\lceil s/112\rceil$ units. If the cursor started at unit $i$, the node's offset is $8+112i$. Only node starts are meaningful anchors. The engine checks bounds, alignment, allocation progress, and node fields. Clients must obtain anchors from the library because these checks do not authenticate arbitrary input bytes.
-
-The fifth distinct child requires a node with room for sixteen children. The writer allocates that node, transfers the prefix, binding and children, then stores the first unit number $j$ as $2j$ in the old node and marks it \texttt{MOVED}. The incoming edge can still refer to the old node. Both a root traversal and an anchored traversal follow the forwarding record. The old even word is a forwarding target only in a moved node. An ordinary value binding remains odd by Equation~\eqref{equation:binding}.
-
-\begin{figure}[t]
-\centering
-\resizebox{.97\columnwidth}{!}{
-\begin{tikzpicture}[x=1cm,y=1cm]
-\node[item=indexblue,minimum width=3cm] (old) at (1.5,2.15) {Saved anchor at 120\\\texttt{MOVED}, word 14};
-\node[item=indexblue,minimum width=3cm] (live) at (6.55,2.15) {Directory at 792\\Unit 7, five children};
-\node[item=ink,minimum width=3cm] (root) at (1.5,.25) {Root at 8\\Unit 0};
-\node[item=valuegreen,minimum width=3cm] (leaf) at (6.55,.25) {\texttt{step}\\Value offset 472};
-\draw[link=indexblue] (old) -- node[detail,above] {$14/2=7$} (live);
-\draw[link=ink] (root.north) -- node[detail,right] {edge \texttt{a}} (old.south);
-\draw[link=valuegreen] (live) -- node[detail,right] {edge \texttt{s}} (leaf);
-\end{tikzpicture}}
-\caption{The fifth child moves the directory. The old anchor and the current root reach the same node at $8+112\cdot7=792$. The child still selects value offset 472.}
-\Description{The root edge leads to the old directory in unit one, which forwards to unit seven. Both traversals then take the edge for the first letter of step.}
-\label{figure:forward}
-\end{figure}
-
-An old anchor still lands at the original address (Figure~\ref{figure:forward}). The traversal follows the forwarding target and then resolves the suffix. Node growth is one-way. The four capacities permit three promotions for a single node, and the implementation bounds the forwarding loop to eight iterations. Deletion clears an ordinary binding and leaves the node allocated. This choice preserves the ability to follow an older anchor but consumes index space as distinct paths accumulate.
-
-\paragraph{Splitting a prefix preserves the endpoint.}
-If the compressed prefix of the old node is $p\,c\,q$ and a new key diverges at byte $c$, the new parent stores $p$, its edge stores $c$, and the old node now contributes $q$. Its right-aligned bytes and its absolute end depth remain unchanged. At incoming depth $d$, a node with endpoint $e$ contributes its last $e-d$ bytes. The writer publishes the split by replacing one parent edge. The endpoint and its outgoing edges are unchanged, so the cached depth still counts all the bytes already consumed. Resuming from the endpoint reads the next edge without comparing the shortened prefix again.
-
-\paragraph{Three meanings of absence.}
-After the last child disappears, a directory with its own binding can still be listed and returns zero children. After that binding is deleted, an old anchor can reach a node with no value. Resolving the empty suffix then reports \texttt{MISSING}. An invalid anchor instead reports \texttt{ANCHOR\_INVALID}. The library retries lock conflicts internally. It provides no bound on the number of attempts.
-
-A successful single-key deletion of a directory requires that it have no children. Subtree deletion removes both the directory and its descendants. Later insertions may recreate descendants even without a directory record. An old coordinate then resumes at the same path and may find the new child. A fresh anchor still requires an explicit directory binding. The coordinate carries no incarnation number, so an application requiring a specific incarnation must keep its own identity information.
+\paragraph{Enumeration.}
+The typed listing operation follows the sibling chain twice when given an output buffer. The first pass determines count, payload space and maximum name length. The second copies descriptors and name bytes. A live subtree may contribute a directory entry even when it has no explicit directory binding. The implementation leaves sorting to the caller. With $m$ children and $p$ copied name bytes, listing work is proportional to $m+p$. The older string-only listing rejects visible scalar members. Silent conversion would violate round-trip identity.

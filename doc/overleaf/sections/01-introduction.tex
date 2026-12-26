@@ -1,12 +1,31 @@
-\section{Introduction}
-\label{section:introduction}
+\section{A name that survives a round trip}
 
-A worker creates 32 objects for a function call, publishes the frame to a monitor in another process, and discards it when the monitor finishes. The next call at the same stack depth uses the same names. What should either process cache across calls? A pointer belongs to one address space. An offset works across mappings but can refer to an unrelated object immediately after deletion. Looking up every name from the root repeats the work of recognizing the same directory dozens of times.
+Consider a debugger attached to a running language runtime. A scheduler assigns an unsigned 32-bit identifier to a virtual thread. A map in that thread contains both the string \key{3} and the integer 3. The debugger learns about the map by listing it. If both members arrive as the text \key{3}, the debugger cannot identify the target of a subsequent write. A convention that parses digits as integers loses the string. A convention that keeps everything as text loses the integer's width. Both conventions also leave the debugger to guess whether a displayed number names a directory.
 
-KVSpace caches the place where that directory ends in a shared adaptive radix tree (ART). For a key such as \texttt{/agent/42/step}, a client obtains a \emph{directory anchor} for \texttt{/agent/42/} and supplies only \texttt{step} on subsequent calls. The client can resolve, allocate, resize, and free a member from the same coordinate. If the worker deletes the entire directory and recreates it, an old anchor resolves the current members. The application must separately identify which invocation produced their bytes.
+The useful operation is a round trip. Given a directory, one process enumerates its immediate children. Another process takes any returned member and resolves it relative to that directory. Provided the directory and member remain bound, the result must identify the original object. This requirement reaches beyond the last component of a path. Two distinct virtual-thread identifiers can each own a directory called \key{state/}. Losing their types at an intermediate step selects the wrong subtree.
 
-Two choices make this possible. First, the index preserves the endpoint for a path even after the last binding at that path disappears. Splitting a compressed prefix leaves the old endpoint at the same depth. Growing a node leaves a forwarding record. Second, a key and its value have one lifetime. Clearing a binding returns the allocation to a shared allocator. The index can therefore remember a path while the allocator reuses all of its former value bytes.
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[item=indexblue,minimum width=3.5cm] (parent) at (0,0) {Directory \texttt{/vthread/}};
+\node[item=valuegreen] (string) at (-2.67,-1.25) {String\\\texttt{3}};
+\node[item=indexblue] (integer) at (0,-1.25) {Unsigned 32\\\texttt{03 00 00 00}};
+\node[item=eventbrown] (floating) at (2.67,-1.25) {Float 32\\\texttt{00 00 40 40}};
+\foreach \child in {string,integer,floating}
+  \draw[link=indexblue] (parent.south) -- (\child.north);
+\node[detail] (one) at (-2.67,-2.28) {Leaf A};
+\node[detail] (two) at (0,-2.28) {Leaf B \quad Directory C};
+\node[detail] (three) at (2.67,-2.28) {Leaf D};
+\draw[link=valuegreen] (string)--(one);
+\draw[link=indexblue] (integer)--(two);
+\draw[link=eventbrown] (floating)--(three);
+\end{tikzpicture}
+\caption{Three segment identities and four bindings. The middle node supports both a leaf and a directory. Scalar bytes are shown in little-endian order.}
+\label{fig:identity}
+\end{figure}
 
-A cached starting point changes synchronization. A deletion that locks only the directory root would miss a writer starting below it. We describe how the engine locks the affected physical nodes before clearing bindings, how it admits concurrent scans, and why unrelated updates can still interfere. A point lookup takes no reader slot on a hit. An application that dereferences its result must protect the value through its last access.
+KVSpace implements this rule for processes sharing a memory mapping. A typed segment is the unit of lookup, creation, listing and removal. Its parent scopes its identity. The namespace stores one node for a given typed name under that parent. A leaf and a directory can use separate bindings on that node (Figure~\ref{fig:identity}). Each binding points to its own allocation. A caller may resolve the whole path or supply an anchor for a bound directory.
 
-The earlier library~\cite{kvspace} already supported anchored lookup, forwarding and retained paths. We extend the same starting point to writes, replace store-wide write serialization with node locks, and measure the consequences of preserving path identity. We separate reuse within a frame from reuse across frames, compare three synchronization policies, and measure the cost of historical names under the directory being traversed. A two-process experiment compares complete exchanges with a transactional mapped database and a fixed directory table. The latter exposes the cost of supporting general paths when an application could use a bounded set of names.
+This paper makes three contributions. First, it specifies segment identity and the conditions under which a listing can be used as an address. Second, it describes how the index separates per-parent membership, store-wide reuse of string storage and process-local access to values. Third, it tests each choice against a narrower alternative. We compare native scalars with an explicit tag convention on the same tree, compare several systems on the subset of identities they share, and measure how much work remains when a consumer can cache offsets.
+
+Our scope is a volatile, single-host object tree. The intended clients already have names as typed data, often in a scheduler, a frame or a map. They need discovery across mappings and can coordinate changes to the lifetime of the body. A workload requiring only a flat map, or a transaction that pins a value across independent mutations, has different requirements.

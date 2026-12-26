@@ -1,48 +1,38 @@
-\section{Allocating a value without moving its neighbors}
-\label{section:allocation}
+\section{Representation in shared memory}
 
-\subsection{Three files, two growth policies}
+KVSpace maps three regions for a store. The first contains the key index and store metadata. The other two contain allocator metadata and value records. A process can attach at different virtual addresses. The persistent references within this shared mapping are block numbers or byte offsets, a standard technique for address-independent mappings~\cite{boost}.
 
-A client that opens \texttt{shm:///tmp/example} maps three files. The main file at \texttt{/tmp/example} contains a control header and an append-only slab for the index. The control header holds the allocation cursor, connection identities, reader slots and a counter for changes to the set of names. The other two files implement the separate layout of Nested Slot Boxes (\texttt{nestedslotboxmalloc})~\cite{nested}.
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[item=indexblue,minimum width=7.65cm] (parent) at (0,0) {Parent directory \quad $\rightarrow$ \quad sibling chain and optional buckets};
+\node[item=indexblue,minimum width=3.65cm] (left) at (-2,-1.25) {String child\\name block \quad bindings};
+\node[item=indexblue,minimum width=3.65cm] (right) at (2,-1.25) {Scalar child\\inline bytes \quad bindings};
+\draw[link=indexblue] (parent.south -| left.north) -- (left.north);
+\draw[link=indexblue] (parent.south -| right.north) -- (right.north);
+\node[item=eventbrown,minimum width=3.65cm] (names) at (-2,-2.85) {String radix tree\\length, count, bytes};
+\node[item=valuegreen,minimum width=3.65cm] (body) at (2,-2.85) {Value region\\header, body, attributes};
+\draw[link=eventbrown] (left.south) -- (names.north);
+\draw[link=valuegreen] (right.south) -- (body.north);
+\draw[link=valuegreen] ([xshift=1.15cm]left.south) -- ([xshift=-1.15cm]body.north);
+\end{tikzpicture}
+\caption{A node belongs to one parent. String storage can be shared across parents. The value allocation belongs to one binding. A successful ordinary lookup never traverses the string radix tree.}
+\label{fig:layout}
+\end{figure}
 
-\begin{description}
-\item[Head.] \texttt{.values.head} contains the allocator's tree, access records, and node pool. Only the allocator interprets these bytes.
-\item[Body.] \texttt{.values.body} contains the XValue records. Its first byte is $B_p$ in Equation~\eqref{equation:address}. Each record has its own header, body, and attributes, all \emph{inside} the allocator's Body.
-\end{description}
+\paragraph{Cost of a child.}
+A 96-byte node spans three 32-byte key blocks. It contains parent and sibling links, the first child, a hash-chain link, table and child metadata, a cached hash, two binding offsets, a depth, a name union, a one-byte type, a bucket exponent and a directory epoch. Depth is a cumulative byte measure including separators. Subtracting the parent depth and one yields the original payload length. The union stores up to 16 scalar bytes or a 32-bit reference to a string record. A Boolean and a 128-bit scalar therefore pay for the same node. A shorter scalar does not imply a smaller node.
 
-The creator sets the logical lengths of Head and Body once. It supplies a node pool budget to the allocator's metadata size function and initializes a fresh, zeroed Head. The five initialization arguments specify the Head address, Head size, Body size, separate layout, and bin-packing placement. The placement policy can guide a search toward recently used space. No thread reserves a private pool of free slots. Other processes map the same files without initializing the tree again. An ordinary close releases local mappings. Destroying the allocator would prevent the next client from reopening the store.
+\paragraph{Sharing a name.}
+A separate adaptive radix tree (ART)~\cite{art} indexes string records across the store. Each record carries its length, a reference count and the exact bytes. Branch layouts support 4, 16, 48 and 256 outgoing byte values. A new string child interns its name. Another child with the same spelling in a different directory increments the count. Adding a second binding to the same child leaves the count unchanged. Removing the last referencing node releases the record. Lookup may compare a candidate's string bytes after following its reference. It does not have to search the interning tree first.
 
-The index can grow independently. Each process reserves an address range and maps an initial 64~MiB slab after the control header. To grow the slab, a writer doubles its length, extends the file and publishes its new length. Each connection maps additional pages on demand. The original local base stays fixed~\cite{maps}. This operation changes neither the allocator's tree nor the value base. New values consume free space in the existing Body. When it fills, a write can fail.
+For $N$ live child nodes and a set $U$ of distinct string names, the principal live index terms are
+\[
+  96N + \sum_{s\in U} A(12+|s|) + R(U) + H,
+\]
+where $A$ includes allocation rounding, $R$ accounts for radix branches and $H$ for directory buckets. This expression excludes free blocks, store metadata and values. The measured high-water mark also counts blocks made reusable during growth. For many directories sharing the same field names, the string term can be small per child. A directory of distinct spellings stresses it more strongly.
 
-\subsection{Choosing the size of a store}
+\paragraph{Binding a value.}
+A value offset addresses a 16-byte header followed by the body and attributes. KVSpace uses Nested Slot Boxes with separate metadata~\cite{nested}. Resizing within capacity rewrites the header. When the allocation must move, the implementation initializes a new record and replaces the binding. The caller must populate the new body. There is no promise that the address or the previous contents survive growth. Removing the binding returns the allocation immediately.
 
-A Body of $8\cdot64^k$ bytes, for integer $k\geq1$, can be divided into 64 equal slots at each level down to eight-byte slots. An object uses up to 63 adjacent slots in one box. A slot can instead hold a child box. A 512-byte leaf uses two 64-bit masks in the Head to describe its free slots and object starts. Larger nodes and groups of leaf masks draw from the same pool.
-
-We budget 1,280 pool bytes per 32~KiB of Body, rounding up to a whole group. The default 512~GiB Body thus has a 20~GiB pool. To see why the pool matters, consider a fully subdivided tree. Each 32~KiB box holds sixteen leaf descriptions in its own record and needs two more records for the remaining 48 leaves. Counting one record for each box of at least 32~KiB and two extra records per bottom group gives
-\begin{equation}
-\label{equation:pool}
-N(k)=\frac{64^{k-1}-1}{63}+2\cdot64^{k-2},\qquad k\geq2.
-\end{equation}
-For $k=6$ this yields 50,597,953 records. At 384 bytes per record plus four bytes of pool overhead per record, the estimate is 18.3~GiB. The implementation uses the allocator's size function for the actual Head length. These are logical file sizes. Sparse backing lets a small workload touch few pages, but a successful mapping does not guarantee space for future writes.
-
-\subsection{Capacity belongs to an allocation}
-
-For a record of $r=16+b+a$ bytes, the allocator uses the smallest slot width $w$ in $8,512,32768,\ldots$ for which $r\leq63w$. The rounded capacity is
-\begin{equation}
-\label{equation:capacity}
-C(r)=w\left\lceil r/w\right\rceil .
-\end{equation}
-Here $r$ is the request at allocation time. The interface bounds $a$ by $2^{16}-1$ and $r$ by $2^{31}-1$. For example, 512 bytes occupy one 512-byte slot. A request for 513 bytes occupies two. A request can fail despite sufficient total free bytes if no box offers a long enough run or the Head lacks space for another node.
-
-\texttt{kvspaceRealloc} takes a path or a relative suffix and the requested lengths. It locks the terminal or the branch where the missing path must be inserted.
-
-\begin{enumerate}
-\item If the binding is absent, allocate a record, clear its payload, write the header, and publish the offset.
-\item If the record exists, query its allocated capacity. When the request fits, rewrite only the header. Shrinking and expanding again can expose earlier bytes.
-\item If the record must grow beyond its capacity, allocate and initialize a replacement before publishing its offset. Return the old allocation before completing the update. Failure to allocate leaves the original binding intact.
-\end{enumerate}
-
-A replacement starts with zeroed payload bytes. A client that needs the old contents must preserve them before requesting replacement. Copying between keys has a separate operation, \texttt{kvspaceCp}, which protects the source binding while copying its payload into the destination allocation.
-
-\paragraph{Who owns the bytes?}
-The allocator locks individual boxes to protect its Head. It can recycle empty boxes during an unsuccessful search. The store returns only original allocation starts to the allocator. A subtree deletion releases each record individually. Clients coordinate access to payloads and decide when removal is safe. None of these responsibilities can be inferred from a successful capacity query.
+The key region grows from a 64\,MiB initial slab within a 64\,GiB reservation. The default value reservation is 512\,GiB. These are virtual extents. Long paths remain subject to address-space, allocator and metadata limits. Eliminating a fixed path buffer does not remove capacity limits.

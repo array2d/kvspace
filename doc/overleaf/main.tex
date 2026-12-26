@@ -3,8 +3,6 @@
 \setcopyright{none}
 \citestyle{acmnumeric}
 \usepackage{amsmath}
-\usepackage{array}
-\usepackage{balance}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,calc}
 \definecolor{indexblue}{HTML}{184D77}
@@ -12,26 +10,25 @@
 \definecolor{eventbrown}{HTML}{994313}
 \definecolor{ink}{HTML}{293648}
 \tikzset{
-  item/.style={rounded corners=2pt,draw=#1,fill=#1!6,line width=.7pt,
-    inner sep=5pt,align=center,text=ink,font=\small\sffamily},
-  link/.style={-{Stealth[length=2.1mm]},draw=#1,line width=.85pt},
+  item/.style={rounded corners=2pt,draw=#1,fill=#1!5,line width=.65pt,
+    inner sep=4pt,align=center,text=ink,font=\small\sffamily},
+  link/.style={-{Stealth[length=1.8mm]},draw=#1,line width=.7pt},
   detail/.style={font=\footnotesize\sffamily,align=center,text=ink}
 }
-\newcommand{\member}{\textperiodcentered}
-\newcommand{\sourcepath}[1]{\nolinkurl{#1}}
+\newcommand{\key}[1]{\texttt{#1}}
+\input{sections/results}
 \begin{document}
-\title[Directory Anchors in KVSpace]{Directory Anchors for Path-Addressed Shared Memory in KVSpace}
+\title[Typed Paths in KVSpace]{Typed Paths in Shared Memory}
+\subtitle{Key Identity and Directory Reuse in KVSpace}
 \author{miaobyte}
 \renewcommand{\shortauthors}{miaobyte}
-
 \begin{abstract}
-When a process recreates a group of named objects, which part of an earlier lookup can another process reuse? KVSpace retains a directory endpoint in a shared adaptive radix tree. A directory anchor lets clients resolve, allocate, resize and release members relative to that endpoint. The endpoint survives node growth and deletion of the directory's binding. Removing a binding immediately returns the value allocation, so applications must finish direct access before reuse. We study the tradeoff between skipping a common prefix and retaining the index below it. In a two-process exchange with 32 records, a 128-byte prefix and 256 reads, using anchors in both processes reduced median time from 95.46 to 25.12~$\mu$s. Reacquiring a consumer anchor once per exchange cost little compared with repeating full lookups. A transactional mapped database and a fixed directory table were faster in this workload. With 100,000 deleted names under a directory, removing its 32 live members took 3.52~ms, versus 3.96~$\mu$s with the same history elsewhere. The strongest case for anchors is repeated use within a batch. Preserving every historical path carries a separate and substantial cost.
+A runtime may use a string, an integer and a floating-point bit pattern as distinct keys under the same parent. A second process should be able to enumerate these names, reconstruct each path and address the same objects without knowing how the first process printed numbers. KVSpace assigns a type to each path segment. Each directory indexes typed children. A separate radix tree interns string names. Scalar payloads reside in the nodes. We test which benefits come from this representation and which require reusing a directory or a value offset. For 65,536 children split evenly between integers and their decimal spellings, typed segments reduced key-region growth from 146.7 to 125.3 bytes per member relative to explicit string tags. Creation time fell from 358 to 307 ns per member. When 256 directories shared the same string names, interning brought their cost to within 0.2 bytes per member of integer names. Erlang ETS was faster on the shared point-lookup workload. In a two-process handoff, directory anchors reduced median time per frame from 46.7 to 28.8 microseconds. Caching offsets during a protected frame reduced it to 18.8. Continuous enumeration of a large directory exposed a separate limit on unrelated writers.
 \end{abstract}
-\keywords{shared memory, adaptive radix trees, path resolution, memory reclamation}
-\maketitle
+\keywords{typed keys, shared memory, hierarchical namespaces, directory traversal}
 \setlength{\emergencystretch}{2em}
-\tolerance=1000
-
+\maketitle
+\raggedbottom
 \input{sections/01-introduction}
 \input{sections/02-background}
 \input{sections/03-design}
@@ -41,71 +38,47 @@ When a process recreates a group of named objects, which part of an earlier look
 \input{sections/07-osless}
 \input{sections/08-evaluation}
 \input{sections/09-case-study}
-\raggedbottom
 \input{sections/10-related}
 \input{sections/11-conclusion}
-\clearpage
-\balance
-
-\begin{thebibliography}{15}
+\begin{thebibliography}{16}
 \raggedright
 \bibitem{art}
 Viktor Leis, Alfons Kemper, and Thomas Neumann. 2013.
 \href{https://doi.org/10.1109/ICDE.2013.6544812}{The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases}.
-In \emph{IEEE International Conference on Data Engineering}, 38--49.
-DOI 10.1109/ICDE.2013.6544812.
-
+In \emph{IEEE ICDE}, 38--49.
 \bibitem{boost}
-Ion Gazta\~naga. \href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/offset_ptr.html}{\emph{Mapping Address Independent Pointer: offset\_ptr}}.
-Boost.Interprocess documentation, release 1.86.0.
-
-\bibitem{maps}
-Linux man-pages project. \href{https://man7.org/linux/man-pages/man2/mmap.2.html}{\emph{mmap(2)}}. Linux system calls manual.
-
-\bibitem{lmdb}
-OpenLDAP Project. \href{https://github.com/LMDB/lmdb/blob/ba47717cc87753f86f24135c17bfaaa82d5daf53/libraries/liblmdb/lmdb.h}{\emph{Lightning Memory-Mapped Database Library}}.
-Public interface, lifetime of \texttt{MDB\_val} in \texttt{lmdb.h}.
-
-\bibitem{rcu}
-Linux kernel documentation. \href{https://docs.kernel.org/RCU/whatisRCU.html}{\emph{What is RCU? Read, Copy, Update}}.
-
+Ion Gazta\~naga.
+\href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/offset_ptr.html}{\emph{Mapping Address Independent Pointer: offset\_ptr}}. Boost.Interprocess 1.86.
+\bibitem{dcache}
+Linux kernel contributors.
+\href{https://docs.kernel.org/filesystems/path-lookup.html}{\emph{Pathname lookup}}. Linux kernel documentation.
+\bibitem{ets}
+Erlang/OTP contributors.
+\href{https://www.erlang.org/doc/apps/stdlib/ets.html}{\emph{ETS tables}}. See set and ordered\_set key equality and lookup\_element.
+\bibitem{foundation}
+FoundationDB contributors.
+\href{https://apple.github.io/foundationdb/data-modeling.html}{\emph{Data modeling}} and
+\href{https://github.com/apple/foundationdb/blob/main/design/tuple.md}{\emph{Tuple layer type codes and encoding}}.
 \bibitem{hazard}
 Maged M. Michael. 2004.
 \href{https://doi.org/10.1109/TPDS.2004.8}{Hazard Pointers: Safe Memory Reclamation for Lock-Free Objects}.
-\emph{IEEE Transactions on Parallel and Distributed Systems} 15, 6, 491--504.
-
+\emph{IEEE TPDS} 15, 6, 491--504.
+\bibitem{kvspace}
+Array2D. \href{https://github.com/array2d/kvspace/tree/e9813f7639a1d11b7d0d828611325a5b8b848852}{\emph{KVSpace source}} at \texttt{e9813f7} and
+\href{https://github.com/array2d/kvspace/tree/ad3ed0044b7a40a694775cef173a8a5449c394a9/benchmark}{\emph{typed key benchmark, raw measurements and table generator}} at \texttt{ad3ed00}.
+\bibitem{libart}
+Armon Dadgar and contributors. \href{https://github.com/armon/libart/tree/301046804af165269e37da6725f5a4aec9ecc881}{\emph{libart}}, revision \texttt{3010468}.
+\bibitem{cuckoo}
+libcuckoo contributors. \href{https://github.com/efficient/libcuckoo/tree/e355176afb3124cced9ca57b2468c2d5a184227f}{\emph{libcuckoo}}, revision \texttt{e355176}.
+\bibitem{nested}
+Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/v0.2.1}{\emph{Nested Slot Boxes}} 0.2.1 and
+\href{https://github.com/array2d/blockmalloc/tree/v0.2.1}{\emph{blockmalloc}} 0.2.1.
 \bibitem{relative}
 Linux man-pages project. \href{https://man7.org/linux/man-pages/man2/openat.2.html}{\emph{openat(2)}}. Rationale for directory file descriptors.
-
-\bibitem{dcache}
-Linux kernel contributors. 2024.
-\href{https://github.com/torvalds/linux/blob/v6.8/Documentation/filesystems/path-lookup.rst}{\emph{Pathname lookup}}. Linux 6.8, sections on the dcache and component lookup.
-
-\bibitem{htree}
-Linux kernel contributors. 2024.
-\href{https://github.com/torvalds/linux/blob/v6.8/Documentation/filesystems/ext4/directory.rst}{\emph{ext4 directory entries and hash tree directories}}. Linux 6.8. See also \href{https://github.com/torvalds/linux/blob/v6.8/fs/ext4/namei.c}{\sourcepath{ext4_dx_find_entry}}.
-
-\bibitem{tmpfs}
-Linux kernel contributors. 2024.
-\href{https://github.com/torvalds/linux/blob/v6.8/mm/shmem.c}{\emph{Shared memory and tmpfs implementation}}. Linux 6.8. See \sourcepath{shmem_mknod}, \sourcepath{shmem_unlink} and \href{https://github.com/torvalds/linux/blob/v6.8/fs/libfs.c}{\sourcepath{offset_readdir}}.
-
-\bibitem{xfs}
-Linux kernel contributors. 2024.
-\href{https://github.com/torvalds/linux/blob/v6.8/fs/xfs/libxfs/xfs_da_format.h}{\emph{XFS directory formats}} and \href{https://github.com/torvalds/linux/blob/v6.8/fs/xfs/libxfs/xfs_dir2_leaf.c}{\emph{directory leaf lookup}}. Linux 6.8.
-
-\bibitem{concurrent}
-Viktor Leis, Florian Scheibner, Alfons Kemper, and Thomas Neumann. 2016.
-\href{https://doi.org/10.1145/2933349.2933352}{The ART of Practical Synchronization}.
-In \emph{International Workshop on Data Management on New Hardware}.
-
-\bibitem{kvspace}
-Array2D. \href{https://github.com/array2d/kvspace/tree/facc19cffd6dbf45229809e382cae3a17b3dc14a}{\emph{KVSpace}}. Earlier implementation, revision \texttt{facc19c}.
-The experiments use the \href{https://github.com/array2d/kvspace/tree/14e81a06791cdc970013bd592229a756b63960b3}{store lock}, \href{https://github.com/array2d/kvspace/tree/d06d73887c6fa14d2fbc92cd2fabed818ae59d45}{exclusive node locks} and \href{https://github.com/array2d/kvspace/tree/927c3ff737940fbb1c14981f269e4f4ef7fddbcb}{shared node locks} revisions.
-
-\bibitem{nested}
-Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/v0.2.1}{\emph{Nested Slot Boxes} 0.2.1}. Release commit \texttt{764afe5}, with \href{https://github.com/array2d/blockmalloc/tree/v0.2.1}{\texttt{blockmalloc} 0.2.1}.
-
-\bibitem{kvlang}
-Array2D. \href{https://github.com/array2d/kvlang/blob/aab5b5f621d1e510567334b3dd805189513a6cf6/kvlangxvalue/kvi/src/store.rs}{\emph{kvlang}}. Key and value inspector, \texttt{store.rs}, revision \texttt{aab5b5f}.
+\bibitem{sqlite}
+SQLite project. \href{https://www.sqlite.org/stricttables.html}{\emph{STRICT tables}} and
+\href{https://www.sqlite.org/datatype3.html}{\emph{Datatypes in SQLite}}. See the ANY datatype, storage classes and comparisons.
+\bibitem{tarantool}
+Tarantool contributors. \href{https://www.tarantool.io/en/doc/latest/reference/reference_lua/box_space/create_index/}{\emph{Creating indexes}}. See scalar index parts and the memtx engine.
 \end{thebibliography}
 \end{document}

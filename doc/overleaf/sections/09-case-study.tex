@@ -1,14 +1,49 @@
-\section{A language client sharing the directory}
-\label{section:case}
+\section{Two processes sharing a tree}
 
-The KVLang inspector illustrates which decisions can remain above the store~\cite{kvlang}. Consider the paths \texttt{/lib/iops/[3,0]} and \texttt{/lib/iops\member{}[0,1]}. The storage engine recognizes the slash and the member separator. It does not parse the bracketed coordinates into instruction or operand numbers. The same engine can store binary code, data, and execution state without assigning a type to a path.
+\subsection{Which lookup can the consumer avoid?}
 
-The Rust inspector's \sourcepath{Store::resolve} calls the C lookup with a null anchor, obtains its local base, decodes the two lengths, and copies the complete record into an owned byte vector. This is a deliberate use of the direct access interface. The copy lets the inspector retain bytes across later calls without depending on the original mapping or allocation. The copy itself needs a stable source. For example, an inspector can run while the runtime has paused mutations. We have not verified a cross-process lock in the inspector.
+We model a runtime that publishes a frame for inspection. A frame contains 32 mixed members with eight-byte bodies. The publisher allocates the members and writes a frame number and slot identifier encoded in each value. A consumer attaches independently to the same store and checks that its value mapping has a different base address. It performs eight sequential passes over the 32 members. Every read must return the value for that frame and slot. The publisher waits for a pipe acknowledgment before freeing all 32 members. The parent remains bound throughout.
 
-For a typed display, the inspector requests attribute tag 1 and interprets its bytes as a language type. To list children it obtains the count and maximum name length, reads the names into a buffer, then applies its own ordering function. For example, a language can put coordinate \texttt{[2]} before \texttt{[10]} even when their bytewise ordering differs. A storage client that has no coordinate syntax pays no sorting cost for that convention.
+\begin{table}[t]
+\caption{Time per frame in $\mu$s, ascending by median. Each frame includes 32 creations, 256 verified reads, two pipe signals and 32 releases.}
+\label{tab:frames}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Strategy & Median & $Q_1$ & $Q_3$\\
+\midrule
+\ExchangeRows
+\bottomrule
+\end{tabular}
+\end{table}
 
-Two workloads motivate different choices of cache. A function invocation can group temporary values under a frame path and remove them with one subtree operation on return. References to caller-owned values stay outside that subtree. A global map also shares a prefix, but its members can outlive individual calls and disappear independently. For a map named \texttt{/orders}, the value key and the member directory \texttt{/orders\member} are distinct. The application must bind the latter explicitly to obtain a directory anchor. A runtime can cache the directory anchor and pass member suffixes for all three point operations. Whole-directory listing and deletion still use full paths. The experiments model this access pattern without executing the language runtime.
+We time 2,000 frames per trial after one warm-up frame. The interval starts just before the first measured creation and ends after the last release. Startup, connection and initial acquisition of the parent anchor are outside the interval. All four configurations use descriptors, identical membership and the same acknowledgment rule (Figure~\ref{fig:handoff}).
 
-A saved execution path can identify what another process should resolve. To resume a computation, the runtime also needs a consistent state for the instruction and its effects. A shared path does not by itself establish which effects completed before a crash.
+Using only a reader anchor accounts for the first 13.6~$\mu$s of the 17.9~$\mu$s difference between root access and two anchored participants (Table~\ref{tab:frames}). The publisher benefits on both creation and release. Caching each offset at the first read removes 224 of the 256 lookups within a frame. This gives the lowest measured frame time and requires the same no-mutation interval that already protects direct reads. It would be unsafe to carry the offset cache over to the next frame. A caller that knows a frame's complete fixed layout may also prefer an array. The experiment models dynamic discovery and does not establish a speed advantage over fixed slots.
 
-The number of different names matters more than call count for the append-only index. Reusing a frame path by stack depth and assigning each invocation a fresh path can produce very different growth. We have no runtime trace establishing the frequency of either policy. The synthetic patterns in Section~\ref{section:evaluation} cannot predict a deployment lifetime or its resident memory requirement.
+\subsection{Does a scan delay unrelated writes?}
+
+A second experiment keeps a mixed directory stable and creates and frees a strict-text key under a different root child. A reader attaches separately and performs one full listing. It then either waits on a shared flag or repeatedly lists the same directory into preallocated buffers until the writer finishes. We time 512 individual pairs of creation and release under \key{/other/}. The reported median and 99th percentile use nearest ranks within each trial followed by the median across nine trials.
+
+\begin{table}[t]
+\caption{Time per unrelated create--free pair in $\mu$s, ascending by number of members scanned. Both cases keep a reader attached on the second core.}
+\label{tab:contention}
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Idle reader} & \multicolumn{2}{c}{Continuous list}\\
+Members & p50 & p99 & p50 & p99\\
+\midrule
+\ContentionRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+At 65,536 members the median pair took 0.445~$\mu$s with the idle reader and 1.31~ms under continuous listing (Table~\ref{tab:contention}). An index reader protects the complete two-pass copy. A writer must wait for it even if their paths share only the root. This experiment intentionally saturates one reader. It measures a scheduling risk for clients that poll directories, without predicting the delay caused by occasional enumeration. A directory anchor cannot remove this source of waiting.
+
+\subsection{Correctness and scope}
+
+The release measurements used unmodified capacity settings. In a separate testing build, all 13 test targets passed. A regression creates 15 potentially confusing names, adds a directory sharing a typed leaf's name and verifies results through a second mapping. The checks cover integer width, signs, Boolean versus integer, escaped strings, signed zero, distinct NaN payloads and deletion followed by recreation. A separate test exercises a one-mebibyte segment and 65,536 repeated inner components. These cases exercise concrete boundaries and do not prove freedom from concurrency errors.
+
+The workloads are synthetic. Real runtime traces are needed to establish distributions of directory fanout, type mixtures, spelling reuse and the number of reads before a binding changes. No measured process ran in a remote container or accessed object storage. The measurements concern a shared host mapping and make no durability or distributed-consistency claim.

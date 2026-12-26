@@ -1,67 +1,28 @@
-\section{Publication and reclamation}
-\label{section:engine}
+\section{Synchronization and ownership}
+\label{sec:sync}
 
-\subsection{Where a relative operation meets a deletion}
+KVSpace protects the index with a store-wide reader--writer protocol. Each attached handle claims a slot in a shared array of 64 entries. A reader increments the counter for its slot, checks the writer state and backs out if a writer has acquired the lock. A writer serializes with other writers, announces its claim and waits for existing readers to drain. Sequentially consistent counter operations and fences order the entry protocol. A reader that enters before the writer's announcement can delay it. A later reader must wait for the writer. The code also checks for dead owners when a wait persists. These checks do not constitute transactional recovery of interrupted updates.
 
-Suppose one thread resizes \texttt{4} from an anchor at \texttt{/1/2/3/} while another deletes \texttt{/1/2/}. The first thread can reach the terminal without passing through the second thread's starting point. Locking only the deletion root would leave these operations uncoordinated. Our design puts the cost of finding their intersection on the subtree operation.
+This protocol protects a traversal or a complete listing. It also serializes an insertion with a concurrent subtree removal, even if the two operations start from different anchors. A writer working on an unrelated branch can therefore be delayed by a large enumeration. A successful lookup ends its read section before returning the offset. A client dereferencing that offset outside the section must exclude concurrent relocation and release. An epoch check on the directory cannot provide this exclusion.
 
-An existing value update takes the terminal's exclusive lock. Insertion at a missing edge locks the branching node. A split also locks the parent whose edge will change. Promotion locks both the old and new nodes before publishing the forwarding record. The terminal and its sibling can be updated independently once their edges exist. Writers also share a cursor for new index units, a name-change counter and the allocator. Disjoint paths do not guarantee disjoint memory traffic.
-
-A deletion resolves the base once and takes exclusive locks on the physical subtree before it clears any binding. This includes the anchored writer's terminal. A writer that has already entered can finish before the deletion. An update after deletion can recreate the member through the same anchor. The delete traverses the locked nodes again, checks separator boundaries, clears matching bindings and releases each allocation. Its lock set can include \texttt{/ab} during deletion of \texttt{/a} even though the binding at \texttt{/ab} survives.
-
-\paragraph{Read sharing and conflicts.}
-A listing holds shared locks on the physical subtree. A copy first protects the source with shared locks and then takes exclusive locks for the destination. When the physical paths overlap, a reader can convert a node to exclusive ownership only if its bit is the sole reader. A conflict releases the operation's whole lock set before it waits and retries. An aborted attempt to prepare a copy can leave unbound index nodes. A failed allocation after destination removal can leave an incomplete copy. The protocol provides no transaction rollback.
-
-A node has one 64-bit lock word. The high bit distinguishes an exclusive owner from a reader bitmap. Exclusive ownership encodes a connection claim and a position in the operation's local array of locked nodes. Checking the node at that position distinguishes two threads using one connection. A shared operation reserves one of 63 store-wide reader slots and sets the corresponding bit on each protected node. New shared operations wait when all slots are occupied. Successful point lookups and pure writes need no reader slot.
-
-With $P$ physical nodes under a prefix, a listing or deletion can require $O(P)$ temporary pointers even when the returned list is short. The root can cover the entire tree. Continuous arrivals can delay a writer, and repeated conflicts can make a large traversal restart. Each listing covers one call. A client that first queries the length must handle a larger result on its second call.
-
-\subsection{Binding publication precedes payload completion}
-
-A writer preparing a new allocation writes the header before publishing the terminal word. It releases its node locks before the client fills the body and attributes. A concurrent lookup can therefore reach the new allocation while it still contains zeros or a partially written payload. The in-place case also permits readers to see a changed header and old body bytes.
-
-For the counter, the worker can finish the eight-byte write and signal the monitor through a synchronized channel. The monitor resolves the path after receiving the signal. The worker waits for acknowledgment before modifying, replacing, or deleting that value again. This example supplies ordering and a lifetime bound outside the store. It costs an additional exchange. Applications that already serialize access can use their existing critical section instead.
-
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
-\resizebox{.94\textwidth}{!}{
 \begin{tikzpicture}[x=1cm,y=1cm]
-\node[detail,anchor=west] at (0,3.7) {\textbf{Binding}};
-\node[detail,anchor=west] at (0,2.42) {\textbf{Worker}};
-\node[detail,anchor=west] at (0,1.14) {\textbf{Monitor}};
-\draw[link=ink] (2.55,.32) -- (17.18,.32) node[right,detail] {Time};
-\foreach \x in {5,8.5,13.5}
-  \draw[ink!55,densely dashed] (\x,.34) -- (\x,4.22);
-\node[item=indexblue,minimum height=.78cm,minimum width=2.25cm] at (3.75,3.7) {Offset 472};
-\node[item=indexblue,minimum height=.78cm,minimum width=8.25cm] at (9.25,3.7) {Offset 344};
-\node[item=ink,minimum height=.78cm,minimum width=3.20cm] at (15.25,3.7) {Absent};
-\node[item=valuegreen,minimum height=.78cm,minimum width=2.25cm] at (3.75,2.42) {Grow};
-\node[item=eventbrown,minimum height=.78cm,minimum width=3.25cm] at (6.75,2.42) {Fill bytes};
-\node[item=valuegreen,minimum height=.78cm,minimum width=4.75cm] at (11,2.42) {Wait for acknowledgment};
-\node[item=eventbrown,minimum height=.78cm,minimum width=3.2cm] at (15.25,2.42) {Can reuse 344};
-\node[item=ink,minimum height=.78cm,minimum width=5.75cm] at (5.5,1.14) {Wait for signal};
-\node[item=valuegreen,minimum height=.78cm,minimum width=4.75cm] at (11,1.14) {Resolve and read};
-\node[item=ink,minimum height=.78cm,minimum width=3.2cm] at (15.25,1.14) {No access};
-\node[detail,above] at (5,4.22) {Replace and free 472};
-\node[detail,above] at (8.5,4.22) {Signal ready};
-\node[detail,above] at (13.5,4.22) {Acknowledge, then delete};
-\end{tikzpicture}}
-\caption{The application orders the worker's updates and the monitor's access. The worker has exclusive access before growth. The acknowledgment precedes deletion. Only the binding row is managed by the store.}
-\Description{An external ready signal permits a reader to resolve the new offset. The reader ends access and acknowledges before deletion.}
-\label{figure:lifetime}
-\end{figure*}
+\node[detail] at (0,0) {Publisher};
+\node[detail] at (0,-1.4) {Consumer};
+\draw[link=indexblue] (.9,0) -- (7,0);
+\draw[link=valuegreen] (.9,-1.4) -- (7,-1.4);
+\node[item=indexblue] at (1.95,0) {Create, fill};
+\node[item=valuegreen] at (4.12,-1.4) {Resolve, read};
+\node[item=indexblue] at (6.18,0) {Free};
+\draw[link=indexblue] (2.98,0) -- (2.98,-1.4);
+\draw[link=valuegreen] (5.29,-1.4) -- (5.29,0);
+\node[detail] at (2.36,-.7) {Ready};
+\node[detail] at (5.94,-.7) {Done};
+\node[detail] at (4.13,-2.02) {Offset reuse is confined to one frame.};
+\end{tikzpicture}
+\caption{One publication interval. Two pipe messages coordinate direct access across mappings. The publisher waits before freeing any member.}
+\label{fig:handoff}
+\end{figure}
 
-\subsection{Where the lifetime is enforced}
-\label{section:lifetime}
-
-Consider a monitor that successfully resolves offset 472, pauses, and later reads from that offset. A worker could have deleted the key and reused 472 for a different path in the meantime. Rechecking the key after the read cannot undo the access. Even seeing 472 again would not identify the same allocation. Clients must exclude a conflicting update \emph{before} lookup and keep that exclusion until the final access, including a copy or an asynchronous operation. A runtime can use exclusive ownership of a frame or a shared lock spanning that interval. For a subtree the rule covers every affected descendant.
-
-Figure~\ref{figure:lifetime} shows an alternative with two messages. An application may resolve several values within one protected interval. Starting another lookup neither frees nor protects the preceding value. The store keeps no per-reader list of offsets. A writer can reuse a released location before another connection makes its next call.
-
-\subsection{What a point lookup checks}
-
-Before following a node number the reader checks its local mapping and extends it on demand. Small nodes append child slots and publish a new count with release ordering. Larger nodes publish a slot index or child edge atomically. Readers use acquire loads of the corresponding fields. A split publishes a new edge after initializing the new branch. The previously reachable node remains allocated with the same prefix bytes and endpoint depth.
-
-A traversal checks for a conflicting writer after reading the selected edge. On an exact hit it reads the binding word and checks the terminal's writer bit. Shared readers can overlap this path. A potential miss takes a shared lock and rechecks the node type, the relevant edge or the incoming link before returning. A moved node redirects the search. These local checks replace the earlier store-wide sequence counter. They do not give a client a snapshot across several calls.
-
-The proof obligation differs for each kind of reference. The retained endpoint explains why a cached start remains addressable. Publishing initialized edges explains how a reader reaches new nodes. Neither argument prevents a returned offset from being reused after the call. The overlap tests in Section~\ref{section:evaluation} exercise specific schedules. A proof of linearizability for every mixed operation and crash schedule remains open.
+Figure~\ref{fig:handoff} gives the rule used in our two-process experiment. A publisher initializes every value before signaling the consumer. It waits for acknowledgment before releasing any binding. The consumer drops all offsets at the end of that interval. A parent anchor can outlive the interval because the publisher keeps that directory bound. This is application-level coordination. KVSpace supplies no implicit borrow, transaction or lease on a returned offset.

@@ -1,11 +1,29 @@
-\section{Failure and platform boundaries}
-\label{section:platform}
+\section{Choosing comparable systems}
 
-\paragraph{Registration and abandoned locks.}
-Up to 64 connections register claims in the store header. A child process opens a fresh connection after a fork. Linux checks the recorded process identifier and start time. On macOS a reused identifier can hide a dead owner. A waiter can clear an abandoned writer claim. For a stale reader bit, it first reserves the corresponding reader slot and conditionally clears that bit in the observed lock word. This avoids clearing the bit of a newly registered reader. Failure detection operates at process granularity. A thread that stops while its process remains alive can strand a lock.
+A system with typed input may still equate keys that KVSpace distinguishes. We first require a native primary key that can hold both a string and an integer with the same printed digits in one collection. We then test how each system treats two other pairs. Table~\ref{tab:semantics} reports whether each pair can coexist in the selected configuration.
 
-\paragraph{Limits of recovery.}
-Regaining a lock does not restore an interrupted operation. A crash after clearing a binding but before freeing the allocation can leak space. A crash after publishing an offset can leave an incomplete payload. The allocator has a separate failure boundary~\cite{nested}. Detecting an abandoned allocator lock on Linux can invalidate its Head. On macOS a waiter may remain blocked.
+\begin{table}[t]
+\caption{Distinct keys by system, alphabetically. The probes compare string \key{3} with integer 3, integer 3 with double 3.0, and true with integer 1.}
+\label{tab:semantics}
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Index & Text/int & Int/double & Bool/int\\
+\midrule
+Erlang ETS set & Yes & Yes & Yes\\
+KVSpace & Yes & Yes & Yes\\
+SQLite ANY & Yes & No & No\\
+Tarantool hash & Yes & No & Yes\\
+Tarantool tree & Yes & No & Yes\\
+\bottomrule
+\end{tabular}
+\end{table}
 
-\paragraph{Reopening.}
-Clean close and reopen preserve bindings. File locking coordinates connection setup, and a separate owner serializes index file growth. Neither mechanism logs a transaction across the three files. Applications must finish direct accesses before closing their connection. Rebuilding a store or switching to an incompatible index layout requires obtaining new anchors.
+\paragraph{Term and scalar indexes.}
+Erlang Term Storage (ETS) uses a public \key{set} with binary strings and integer terms. The \key{set} type uses exact key matching~\cite{ets}. Its Boolean is an atom. SQLite uses an in-memory strict table with an \key{ANY} primary key and no separate row identifier~\cite{sqlite}. A query for \key{3.0} finds the integer row, and SQL \key{TRUE} denotes 1. Tarantool uses a temporary memtx space with a \key{scalar} primary part, tested with hash and tree indexes~\cite{tarantool}. We force MessagePack double encoding in the probe so a language-level conversion of 3.0 to an integer cannot explain the result.
+
+Each native table represents one already selected directory. The timed operations include each system's local call boundary. ETS runs compiled Erlang on one scheduler. Tarantool uses a local LuaJIT call with a prebuilt key. SQLite uses a prepared select, parameter binding, stepping, column access and reset. KVSpace uses a directory anchor and a one-segment descriptor. Each returns an integer identifying the member or its expected value offset. No network, path construction or value-body read is charged to these point operations.
+
+\paragraph{Narrower controls.}
+A C++ hash table with a string-or-integer \texttt{variant} key shows what an application with exactly two types can implement locally. Two other indexes receive the identical binary suffix bytes that KVSpace accepts. We use libart~\cite{libart} and libcuckoo~\cite{cuckoo}. They need no decoder to retrieve an opaque identifier. They do not reproduce typed enumeration, relative directory validation or shared value allocation.
