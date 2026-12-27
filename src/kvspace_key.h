@@ -31,7 +31,7 @@ static inline void *key_block_at(kvspace_t *store, uint32_t number) {
 }
 uint32_t key_block_allocate(kvspace_t *store, uint32_t *head, uint64_t bytes);
 void key_block_release(kvspace_t *store, uint32_t *head, uint32_t number);
-void initialize_index(kvspace_t *store);
+int initialize_index(kvspace_t *store);
 
 typedef struct {
     uint64_t length;

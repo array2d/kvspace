@@ -518,11 +518,10 @@ static void test_encoding(void) {
         size_t size = strlen(sample);
         assert(!kvspaceKeyEncode(sample, size, NULL, KVSPACE_TEXT_STRICT, NULL, 0, &key_length));
         uint64_t required = key_length;
-        if (required) {
-            data[0] = 42;
-            assert(kvspaceKeyEncode(sample, size, NULL, KVSPACE_TEXT_STRICT, data, required - 1, &key_length) == KVSPACE_CAPACITY);
-            assert(data[0] == 42 && key_length == required);
-        }
+        assert(required > 0);
+        data[0] = 42;
+        assert(kvspaceKeyEncode(sample, size, NULL, KVSPACE_TEXT_STRICT, data, required - 1, &key_length) == KVSPACE_CAPACITY);
+        assert(data[0] == 42 && key_length == required);
         assert(!kvspaceKeyEncode(sample, size, NULL, KVSPACE_TEXT_STRICT, data, required, &key_length));
         assert(!kvspaceKeyToText(data, key_length, NULL, KVSPACE_KEY_BINARY, KVSPACE_TEXT_STRICT, NULL, 0, &length) && length == size);
         text[0] = 'x';
@@ -549,10 +548,11 @@ static void test_encoding(void) {
         assert(kvspaceKeyEncode(invalid[index], strlen(invalid[index]), NULL, KVSPACE_TEXT_STRICT, data, sizeof data, &key_length) == KVSPACE_INVALID);
     assert(kvspaceKeyEncode("/a\0b", 4, NULL, KVSPACE_TEXT_LITERAL, data, sizeof data, &key_length) == KVSPACE_INVALID);
     static const uint8_t malformed[][11] = {
+        {0}, {0x80}, {0x80,0,17,'a'}, {0x91,'a',0x80,0},
         {1,2}, {9,47}, {17,47}, {17,0}, {17,'a',17,'b'}, {0,1,'a'}, {0,128},
         {0,240,0}, {0,255,255,255,255,255,255,255,255,255,2}, {0,128,128,128,128,128,128,128,128,128,128}
     };
-    const uint64_t sizes[] = {2,2,2,2,4,3,2,3,11,11};
+    const uint64_t sizes[] = {0,1,4,4,2,2,2,2,4,3,2,3,11,11};
     for (size_t index = 0; index < sizeof sizes / sizeof *sizes; ++index) {
         assert(kvspaceKeyDecode(malformed[index], sizes[index], NULL, KVSPACE_KEY_BINARY, segments, 8, &segment_count) == KVSPACE_INVALID);
         assert(kvspaceKeyToText(malformed[index], sizes[index], NULL, KVSPACE_KEY_BINARY, KVSPACE_TEXT_STRICT, text, sizeof text, &length) == KVSPACE_INVALID);
@@ -565,6 +565,40 @@ static void test_encoding(void) {
         assert(data[0] == (size == 111 ? 127 : 0));
         assert(!kvspaceKeyDecode(data, key_length, NULL, KVSPACE_KEY_BINARY, segments, 8, &segment_count) && segments[0].length == size);
     }
+    text[113] = '/';
+    assert(!kvspaceKeyEncode(text, 114, NULL, KVSPACE_TEXT_LITERAL, data, sizeof data, &key_length));
+    assert(key_length == 114 && data[0] == 0x80 && data[1] == 0x70);
+    assert(!kvspaceKeyDecode(data, key_length, NULL, KVSPACE_KEY_BINARY, segments, 8, &segment_count));
+    assert(segment_count == 1 && segments[0].directory && segments[0].length == 112 && !memcmp(segments[0].data, text + 1, 112));
+}
+
+static void test_binary_root(void *store) {
+    const uint8_t root[] = {0x80, 0};
+    uint8_t encoded[2];
+    uint64_t length, count, offset, found;
+    assert(!kvspaceKeyDecode(root, sizeof root, NULL, KVSPACE_KEY_BINARY, NULL, 0, &count) && !count);
+    const void *keys[] = {"/", "/", NULL, root};
+    const uint64_t lengths[] = {1, 1, 0, sizeof root};
+    const kvspace_key_format_t formats[] = {KVSPACE_TEXT_STRICT, KVSPACE_TEXT_LITERAL, KVSPACE_KEY_SEGMENTS, KVSPACE_KEY_BINARY};
+    for (size_t index = 0; index < sizeof formats / sizeof *formats; ++index) {
+        assert(!kvspaceKeyEncode(keys[index], lengths[index], NULL, formats[index], NULL, 0, &length) && length == sizeof root);
+        memset(encoded, 42, sizeof encoded);
+        assert(kvspaceKeyEncode(keys[index], lengths[index], NULL, formats[index], encoded, 1, &length) == KVSPACE_CAPACITY);
+        assert(length == sizeof root && encoded[0] == 42 && encoded[1] == 42);
+        assert(!kvspaceKeyEncode(keys[index], lengths[index], NULL, formats[index], encoded, sizeof encoded, &length));
+        assert(length == sizeof root && !memcmp(encoded, root, length));
+    }
+    kvspace_anchor_t absolute, binary;
+    assert(!kvspaceResolveOffset(store, "/", 1, NULL, KVSPACE_TEXT_STRICT, &offset));
+    assert(!kvspaceResolveOffset(store, root, sizeof root, NULL, KVSPACE_KEY_BINARY, &found) && found == offset);
+    assert(kvspaceResolveOffset(store, NULL, 0, NULL, KVSPACE_KEY_BINARY, &found) == KVSPACE_INVALID);
+    assert(!kvspaceAnchorOf(store, "/", 1, NULL, KVSPACE_TEXT_STRICT, &absolute));
+    assert(!kvspaceAnchorOf(store, root, sizeof root, NULL, KVSPACE_KEY_BINARY, &binary));
+    assert(binary.node_offset == absolute.node_offset && binary.epoch == absolute.epoch);
+    assert(binary.depth == absolute.depth && binary.flags == absolute.flags);
+    assert(!kvspaceKeyEncode(NULL, 0, &binary, KVSPACE_KEY_SEGMENTS, NULL, 0, &length) && !length);
+    assert(!kvspaceResolveOffset(store, NULL, 0, &binary, KVSPACE_KEY_BINARY, &found) && found == offset);
+    assert(kvspaceResolveOffset(store, root, sizeof root, &binary, KVSPACE_KEY_BINARY, &found) == KVSPACE_INVALID);
 }
 
 static void test_binary_operations(void *store) {
@@ -588,6 +622,7 @@ static void test_binary_operations(void *store) {
     assert(kvspaceKeyToText(data, key_length, NULL, KVSPACE_KEY_BINARY, KVSPACE_TEXT_LITERAL, text, sizeof text, &length) == KVSPACE_INVALID);
     assert(!kvspaceRealloc(store, data, key_length, NULL, KVSPACE_KEY_BINARY, 1, 0, &found) && found != offset);
     assert(!kvspaceAnchorOf(store, data, key_length, NULL, KVSPACE_KEY_BINARY, &anchor));
+    assert(kvspaceKeyDecode("\x80\0", 2, &anchor, KVSPACE_KEY_BINARY, NULL, 0, &segment_count) == KVSPACE_INVALID);
     assert(!kvspaceKeyEncode("", 0, &anchor, KVSPACE_TEXT_STRICT, NULL, 0, &member_length));
     assert(!member_length);
     assert(!kvspaceResolveOffset(store, suffix, member_length, &anchor, KVSPACE_KEY_BINARY, &offset) && found == offset);
@@ -607,6 +642,7 @@ static void test_binary_operations(void *store) {
     assert(!kvspaceRealloc(store, data, key_length, NULL, KVSPACE_KEY_BINARY, 1, 0, &found));
     assert(!kvspaceAnchorOf(store, data, key_length, NULL, KVSPACE_KEY_BINARY, &current));
     assert(current.node_offset == anchor.node_offset && current.epoch != anchor.epoch);
+    assert(kvspaceResolveOffset(store, NULL, 0, &anchor, KVSPACE_KEY_BINARY, &found) == KVSPACE_ANCHOR_INVALID && !found);
     assert(kvspaceResolveOffset(store, suffix, member_length, &anchor, KVSPACE_KEY_BINARY, &found) == KVSPACE_ANCHOR_INVALID && !found);
     assert(kvspaceRealloc(store, suffix, member_length, &anchor, KVSPACE_KEY_BINARY, 1, 0, &found) == KVSPACE_ANCHOR_INVALID && !found);
     assert(kvspaceFree(store, suffix, member_length, &anchor, KVSPACE_KEY_BINARY) == KVSPACE_ANCHOR_INVALID);
@@ -691,6 +727,7 @@ int main(void) {
         return 1;
     }
     test_encoding();
+    test_binary_root(h);
     test_binary_operations(h);
     test_key_formats(h);
     test_name_tree(h);

@@ -23,6 +23,7 @@ static int validate_segment(const kvspace_segment_t *part) {
 }
 
 enum { LAST_SCALAR = KVSPACE_FLOAT128_E15M112, SHORT_LIMIT = 127 - LAST_SCALAR };
+static const uint8_t binary_root[] = {0x80, 0};
 static const char *const type_names[] = {
     "", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
     "float8.e4m3", "float8.e5m2", "float16.e5m10", "float16.e8m7", "float32.e8m23",
@@ -85,6 +86,10 @@ static int decode_segments(const uint8_t *key, uint64_t length, const kvspace_an
     if (length && !key)
         return KVSPACE_INVALID;
     *count = 0;
+    if (!length)
+        return anchor ? KVSPACE_OK : KVSPACE_INVALID;
+    if (length == sizeof binary_root && !memcmp(key, binary_root, sizeof binary_root))
+        return anchor ? KVSPACE_INVALID : KVSPACE_OK;
     for (uint64_t position = 0; position < length;) {
         kvspace_segment_t part;
         int status = read_segment(key, length, at_root(anchor), &position, &part);
@@ -405,6 +410,8 @@ KVSPACE_PUBLIC int kvspaceKeyEncode(const void *key, uint64_t length, const kvsp
     int status = open_path(&input, key, length, anchor, format);
     for (unsigned pass = 0; !status && pass < 2; ++pass) {
         writer_t writer = {pass ? data : NULL, 0};
+        if (!anchor && !input.path.count)
+            append(&writer, binary_root, sizeof binary_root);
         for (uint64_t index = 0; !status && index < input.path.count; ++index)
             status = write_segment(&writer, input.path.segments + index);
         if (status)

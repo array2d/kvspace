@@ -145,7 +145,7 @@ pub fn binary_path(path: &str) -> Result<Vec<u8>, String> {
             used,
         )
     };
-    if encode(ptr::null_mut(), 0, &mut length) != 0 || length == 0 {
+    if encode(ptr::null_mut(), 0, &mut length) != 0 {
         return Err(format!("invalid path {path}"));
     }
     let mut bytes = vec![0; length as usize];
@@ -177,9 +177,6 @@ fn path_text(data: *const u8, length: u64, format: i32) -> String {
 }
 
 pub fn path_from_binary(data: &[u8]) -> String {
-    if data.is_empty() {
-        return String::new();
-    }
     path_text(data.as_ptr(), data.len() as u64, KVSPACE_KEY_BINARY)
 }
 
