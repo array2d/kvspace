@@ -2,7 +2,7 @@ import argparse
 import csv
 import random
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -152,13 +152,18 @@ def export(groups, replication, slots, visits):
         ordered = sorted(values)
         return [ordered[index] / divisor for index in (8, 4, 12)]
 
-    corpus = []
+    corpus, populations = [], []
     for name, members in slots.items():
         calls = series(len(members), name, "array", "call", "runtime", "KVLang")
         parameters = sum(members[index][0] % 2 for index in visits[name])
         corpus.append([labels[name], len(members), f"{len(visits[name]) - parameters:,}", f"{parameters:,}",
                        *quartiles(calls, 1000)])
+        names = len({(row, column) for _, row, column in members})
+        frequent = sum(count for _, count in Counter(visits[name]).most_common(5))
+        populations.append([labels[name], len(members), names, 100 * frequent / len(visits[name]),
+                            *(median(len(members), name, form, "growth") for form in ("packed", "array", "bracket"))])
     emit("CorpusRows", corpus, 4)
+    emit("PopulationRows", populations, 5)
     methods = {"stack": "Array at call", "pack": "Pack at call", "decimal": "Decimal loop",
                "format": r"\texttt{snprintf}", "array": "Array, strided", "bracket": "Text, strided",
                "packed": "Packed, strided", "dense-array": "Array, dense", "dense-bracket": "Text, dense",
