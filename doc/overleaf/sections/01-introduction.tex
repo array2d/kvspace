@@ -1,31 +1,54 @@
-\section{A name that survives a round trip}
+\section{Introduction}
+\label{sec:intro}
 
-Consider a debugger attached to a running language runtime. A scheduler assigns an unsigned 32-bit identifier to a virtual thread. A map in that thread contains both the string \key{3} and the integer 3. The debugger learns about the map by listing it. If both members arrive as the text \key{3}, the debugger cannot identify the target of a subsequent write. A convention that parses digits as integers loses the string. A convention that keeps everything as text loses the integer's width. Both conventions also leave the debugger to guess whether a displayed number names a directory.
+In KVLang, the compiler stores a function's parameter declarations
+in a shared directory. For the greatest common divisor function
+the directory is \key{/lib/gcd/.param/}. The interpreter knows
+the row and column of each declaration. An inspector in another
+process might know only the directory. Can it discover the names
+and then use the same lookup operation as the interpreter?
 
-The useful operation is a round trip. Given a directory, one process enumerates its immediate children. Another process takes any returned member and resolves it relative to that directory. Provided the directory and member remain bound, the result must identify the original object. This requirement reaches beyond the last component of a path. Two distinct virtual-thread identifiers can each own a directory called \key{state/}. Losing their types at an intermediate step selects the wrong subtree.
+Consider the signed coordinate $(0,-1)$. A string \key{[0,-1]} is
+readable but requires agreement on a grammar. A pair of integers in
+one machine word avoids decimal conversion but leaves the consumer
+to supply the field widths, order and signs. Two successive path
+components expose a directory for row zero, so a list of the parent
+now returns rows. These choices differ even when all three retrieve
+the right value on a known point query. An application can instead
+use a tuple codec~\cite{foundation}. The remaining question is what
+the directory itself should expose and how much its interface costs.
 
-\begin{figure}[t]
-\centering
-\begin{tikzpicture}[x=1cm,y=1cm]
-\node[item=indexblue,minimum width=3.5cm] (parent) at (0,0) {Directory \texttt{/vthread/}};
-\node[item=valuegreen] (string) at (-2.67,-1.25) {String\\\texttt{3}};
-\node[item=indexblue] (integer) at (0,-1.25) {Unsigned 32\\\texttt{03 00 00 00}};
-\node[item=eventbrown] (floating) at (2.67,-1.25) {Float 32\\\texttt{00 00 40 40}};
-\foreach \child in {string,integer,floating}
-  \draw[link=indexblue] (parent.south) -- (\child.north);
-\node[detail] (one) at (-2.67,-2.28) {Leaf A};
-\node[detail] (two) at (0,-2.28) {Leaf B \quad Directory C};
-\node[detail] (three) at (2.67,-2.28) {Leaf D};
-\draw[link=valuegreen] (string)--(one);
-\draw[link=indexblue] (integer)--(two);
-\draw[link=eventbrown] (floating)--(three);
-\end{tikzpicture}
-\caption{Three segment identities and four bindings. The middle node supports both a leaf and a directory. Scalar bytes are shown in little-endian order.}
-\label{fig:identity}
-\end{figure}
+KVSpace stores values in shared memory. Its unit of naming is a
+\emph{segment}, a typed component of a hierarchical path. An array
+can occupy one segment. A single lookup can therefore select an
+entire coordinate relative to an \emph{anchor}, a checked reference
+to a directory. A list operation returns names in the same form that
+lookup takes. A leaf and a directory can share a component without
+sharing a value. These properties allow a reader to discover the two
+bindings independently even when the reader maps the store at a
+different virtual address.
 
-KVSpace implements this rule for processes sharing a memory mapping. A typed segment is the unit of lookup, creation, listing and removal. Its parent scopes its identity. The namespace stores one node for a given typed name under that parent. A leaf and a directory can use separate bindings on that node (Figure~\ref{fig:identity}). Each binding points to its own allocation. A caller may resolve the whole path or supply an anchor for a bound directory.
+This paper studies that choice in the released KVSpace
+implementation~\cite{kvspace}. We ask three questions.
 
-This paper makes three contributions. First, it specifies segment identity and the conditions under which a listing can be used as an address. Second, it describes how the index separates per-parent membership, store-wide reuse of string storage and process-local access to values. Third, it tests each choice against a narrower alternative. We compare native scalars with an explicit tag convention on the same tree, compare several systems on the subset of identities they share, and measure how much work remains when a consumer can cache offsets.
+\begin{enumerate}
+\item What can an enumerating reader reconstruct? We state the
+conditions under which reusing a listed name selects the intended
+binding, including the exception for implicit directories
+(\S\S\ref{sec:contract}--\ref{sec:lifetime}).
+\item What does a typed coordinate cost on a real access sequence?
+We capture the layout and ordered lookups of four KVLang programs,
+time complete calls separately, and replay the same lookups with
+alternative representations (\S\ref{sec:runtime}).
+\item How far does this result extend? We vary directory size, input
+layout and name reuse, compare in-memory indexes, and test a reader
+that first learns the names from a producer
+(\S\S\ref{sec:grid}--\ref{sec:handoff}).
+\end{enumerate}
 
-Our scope is a volatile, single-host object tree. The intended clients already have names as typed data, often in a scheduler, a frame or a map. They need discovery across mappings and can coordinate changes to the lifetime of the body. A workload requiring only a flat map, or a transaction that pins a value across independent mutations, has different requirements.
+We distinguish code properties~\cite{kvspace,kvlang} from measured
+costs and derived ratios. Each results caption identifies the source
+of its numbers. The comparison with packing is particularly useful.
+When two participants already share a coordinate schema, the packed
+word has enough information. An array also lets a reader inspect
+the type and shape of a name without a private packing convention.

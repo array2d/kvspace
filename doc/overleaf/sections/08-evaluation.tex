@@ -1,134 +1,271 @@
-\section{Evaluation}
+\section{Directory size and input layout}
+\label{sec:grid}
 
-We ask how native types change the cost of maintaining the tree, how input representation and prefix reuse interact, and what a client pays compared with a typed table. All measurements come from one host. The versioned artifact includes the tests, build commands, data and table generator~\cite{kvspace}.
-
-\subsection{Method}
-
-The host has an Intel Core i9-9900KF with eight physical cores, 16 hardware threads and a 16\,MiB last-level cache. It ran Ubuntu 22.04.5 with Linux 6.8.0-163 and GCC 11.4.0. We used logical processor 2 and placed the second participant on processor 4, a separate physical core. The processor frequency policy was left at its system setting. The backing files were on \texttt{/dev/shm}. We built the library in release mode with test hooks off and compiled the C and C++ drivers with \texttt{-O3}. We used Erlang/OTP 24, SQLite 3.37.2 and Tarantool 2.6.0.
-
-\paragraph{Trace.}
-For a directory with $N$ members, member $2i$ is the decimal spelling of $10^9+i$ and member $2i+1$ is its integer counterpart. All integers fit signed 64-bit storage. KVSpace uses unsigned 64-bit names. The strings have ten bytes. A second representation, \emph{tagged}, stores the numeric half as ordinary 18-byte strings prefixed with \key{@uint64:}. This convention is unambiguous on our restricted input. Arbitrary user strings would need an escape rule. The \emph{string} and \emph{uint64} controls each contain $N$ distinct members of just one type.
-
-We use $N$ of 32, 4,096 and 65,536. Each trial generates a permutation of the members, repeats it to give 262,144 successful queries and shuffles the order of the configurations. Each configuration runs in a fresh process and directory. All input preparation and insertion precede timing. Each driver exercises all keys before timing and verifies every measured result. This trace tests repeated random hits in an established working set. It does not measure misses, a cold start or production popularity distributions.
-
-\paragraph{Aggregation.}
-We report the median of nine runs per configuration, using elapsed time divided by the number of operations within a run. The reported first and third quartiles are the third and seventh sorted observations. A percentile of individual mutations is explicitly labeled. The main measurement matrix contains 148 configurations and 1,332 observations. The blocks share one machine and cannot establish portability to other processors.
-
-\subsection{What does a type save?}
+The four traces repeatedly access small directories. To separate
+this locality from the representation, we construct a grid under
+one parent. For ordinal $i$ starting at zero the row is
+$1+\lfloor i/4\rfloor$. Columns cycle through $0,-1,-2,1$.
+All methods encode the same ordered pairs. The shuffled queries
+cover every name equally often.
 
 \begin{table}[t]
-\caption{65,536 members, ascending key-region growth in bytes per member. Lookup, create and free are ns per member. List is $\mu$s for the entire directory. All inputs use anchored segments.}
-\label{tab:storage}
-\centering\small
-\setlength{\tabcolsep}{3pt}
+\caption{\meas{} Grid lookup in nanoseconds, sorted by ascending
+median at 65,536 pairs. The quartiles refer to that size.}
+\label{tab:grid}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.4pt}
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule
-Names & Bytes & Lookup & Create & Free & List\\
+Input & 32 & 4,096 & 65,536 & $Q_1$ & $Q_3$\\
 \midrule
-\StorageRows
+\GridRows
 \bottomrule
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:storage} holds the call interface and parent fixed. Key-region growth is the change in the allocation frontier from the empty bound directory through its first fill, divided by $N$. It includes bucket arrays subsequently recycled during growth. It excludes resident-memory effects, values, client buffers and process metadata. The all-integer case uses 104.0 bytes per member, close to the 96-byte node plus the sequence of bucket allocations. The all-string case reaches 146.7 bytes. With half the names numeric, native representation reduces growth by 14.5\% relative to explicit tagging, computed from unrounded measurements.
+\paragraph{Prepared representations.}
+Strided inputs keep the payload of each prebuilt descriptor at
+a 64-byte stride. Dense inputs place the same payloads consecutively.
+Bracket text is the literal string representation. Strict text
+and the binary path encode a typed pair and require parsing.
+The two-level version uses a signed integer directory for the
+row and an integer leaf for the column. This adds a traversal
+and changes enumeration. Finding all coordinates from the parent
+now requires visiting row directories.
 
-For mutations we empty the directory after the lookup trial, run a complete untimed create--list--free cycle, then time these phases separately. Each phase uses the same shuffled member order. The number of measured cycles is $\lceil 32768/N\rceil$. A creation allocates an eight-byte body. A listing copies the entire set to preallocated output storage. The largest case has one measured cycle per process, so a small difference in list time is weak evidence.
+The wrapped control encodes the eleven bytes in
+\S\ref{sec:encoding} as an array of eleven unsigned bytes. Its
+outer descriptor carries the binding kind. A consumer with the
+codec can reconstruct a typed coordinate. Both this method and
+the native array use the same intern pool. This is a compact
+alternative within the existing interface. It does not benchmark
+a separate general-purpose byte-key store.
 
-In the mixed directory, creation took 307.1 versus 357.8 ns per member with string tags. The mixed configuration won all nine paired creation trials. Free took 292.6 versus 337.4 ns and won eight. Listing medians went in the opposite direction, 1.30 versus 1.25 ms. The ordering changed across trials. The measurements support a storage and mutation benefit for these distinct names. They give little reason to expect a listing benefit. Workloads with heavy sharing of string spellings across parents may pay much less for interning.
+\paragraph{The cost of reading a prepared key.}
+At 32 entries a prepared strided pair takes 41.0\,ns and a pair
+built at the call site takes 41.5\,ns. At 65,536 the corresponding
+times are 182.4 and 94.9\,ns (Table~\ref{tab:grid}). In the
+prepared case an ordinal selects a request, descriptor and payload.
+The local version reads the two integers from the coordinate
+record and constructs the descriptor on the stack. Both variants
+also load the parent and the expected offset. Packing only the
+prepared array payloads densely reduces the median to 124.6\,ns.
+Precomputation changes the memory accesses in the timed loop.
+
+\begin{table}[t]
+\caption{\meas{} Input layout at 65,536 pairs in nanoseconds.
+Rows follow ascending primary median. The second run changes the
+driver core and repeats the full schedule.}
+\label{tab:layout}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Processor 2} & \multicolumn{3}{c}{Processor 6}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Input & Median & $Q_1$ & $Q_3$ & Median & $Q_1$ & $Q_3$ \\
+\midrule
+\SensitivityRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+A decimal loop at the call site and a prepared dense array give
+nearly equal medians, and their order reverses in the second run
+(Table~\ref{tab:layout}). Their quartile intervals overlap on both
+cores. Comparing the same construction policy gives a clearer
+result. The local array takes 94.9 versus 125.6\,ns on processor 2
+and 97.1 versus 127.7\,ns on processor 6. A packed local word is
+faster on both. We did not collect cache counters, so these
+experiments establish sensitivity to layout without identifying
+a particular cache as its cause.
+
+\subsection{How do other in-memory indexes compare?}
+\label{sec:systems}
+
+\begin{table*}[t]
+\caption{\meas{} Successful point queries in nanoseconds. Groups are sorted by ascending median for 65,536 pairs. Each group of three sizes reports medians, followed by quartiles for the largest size. Each implementation receives the same sequence of logical keys.}
+\label{tab:systems}
+\centering
+\small
+\setlength{\tabcolsep}{4.8pt}
+\begin{tabular}{@{}lrrrrr@{\hspace{14pt}}rrrrr@{}}
+\toprule
+& \multicolumn{5}{c}{String and unsigned integer} & \multicolumn{5}{c}{Pair of signed integers}\\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+Index & 32 & 4,096 & 65,536 & $Q_1$ & $Q_3$ & 32 & 4,096 & 65,536 & $Q_1$ & $Q_3$\\
+\midrule
+\multicolumn{11}{@{}l}{\emph{Native typed interfaces with prepared keys}}\\
+\SystemRows
+\midrule
+\multicolumn{11}{@{}l}{\emph{Process-local container and binary input controls}}\\
+\ControlRows
+\bottomrule
+\end{tabular}
+\end{table*}
+
+We also test a mixed directory. For each successive pair of
+ordinals we insert a ten-digit decimal string and the matching
+unsigned integer, starting at one billion. Correctness requires
+two results for the same digits. The grid requires both signed
+fields. These are the common point operations. We do not ask the
+other systems to implement anchors, the binding distinction or
+interprocess value access.
+
+\paragraph{Typed interfaces.}
+Erlang Term Storage (ETS) 24.2.1 uses a public hash set, a
+single scheduler, integer or binary keys for the mixed case and
+a two-integer tuple for the grid~\cite{ets}. Tarantool 2.6.0
+uses the in-memory memtx engine with a temporary space and
+no write-ahead log. We exercise hash and tree indexes using a
+scalar or two integer parts, warming the embedded Lua loop with
+at least 4,096 lookups~\cite{tarantool}. SQLite 3.37.2 uses
+an in-memory strict table without row identifiers. It binds an
+\key{ANY} primary key or a composite integer key, steps a prepared
+statement, reads the result and resets the statement~\cite{sqlite}.
+KVSpace receives prepared descriptors with dense payloads and
+a parent anchor. All tests use local interfaces.
+
+These systems agree on the tested keys but differ elsewhere.
+A separate probe inserts the binary spelling of three, integer
+three, floating-point three, the Boolean true and integer one as
+five distinct keys in an ETS set. The two Tarantool indexes match
+a double-precision three to the stored integer three. SQLite's
+numeric comparison also matches them, and its \key{TRUE} expression
+finds integer one. The common workload avoids those differences.
+
+\paragraph{Narrower comparisons.}
+The C++ hash map reserves space for all entries and uses a variant
+for mixed keys or a fixed integer pair with a word hash. The
+libart radix tree and libcuckoo hash table receive the same
+pre-encoded binary suffixes as KVSpace's binary interface
+\cite{libart,cuckoo}. The C++ drivers keep encoded strings in a
+vector. KVSpace's binary grid uses strided input. These rows match
+bytes but still differ in memory layout and coordination.
+
+At the largest size in Table~\ref{tab:systems}, ETS takes 80.0\,ns for mixed keys and
+108.6\,ns for pairs. KVSpace takes 115.6 and 124.6\,ns with
+prepared descriptors. The C++ map takes 22.5\,ns for pairs.
+For a process that knows the schema and only needs a point
+index, that is a strong reason to choose a simpler structure.
+The table cannot attribute the entire gap to type handling.
+Language runtimes, statement execution, input layout, memory
+ownership and synchronization also differ.
+
+\subsection{Space, updates and enumeration}
+\label{sec:space}
+
+\begin{table}[t]
+\caption{\meas{} Costs at 65,536 children, sorted within each
+group by increasing key bytes per member. Create and free are
+nanoseconds per member. List is microseconds per complete list.}
+\label{tab:costs}
+\centering
+\small
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Name & Bytes & Create & Free & List\\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Coordinates}}\\
+\CoordinateCosts
+\midrule
+\multicolumn{5}{@{}l}{\emph{Scalar and string controls}}\\
+\ScalarCosts
+\bottomrule
+\end{tabular}
+\end{table}
+
+We measure key-region growth as the change in the allocator's
+high-water offset from an already bound parent through the first
+fill. It includes reusable blocks, name records, branches and
+bucket arrays. It excludes value memory, client buffers and the
+parent setup. It does not measure resident memory. Mutation trials
+use prepared descriptors in shuffled order. We time full creation,
+one caller-buffer list and full deletion separately. After one
+warm cycle there are $\lceil 32768/N\rceil$ cycles per trial,
+hence one measured list at the largest size.
+
+The packed word saves a name allocation. It takes 104.0 bytes per
+member compared with 150.4 for the array and 154.4 for bracket
+text (Table~\ref{tab:costs}). The array also takes longer to create
+and remove than the word. In the mixed case we can instead turn
+the numeric half into strings prefixed with \key{@uint64:}.
+This tagged scheme uses 146.7 bytes per member compared with
+125.3 for the native mixed population.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[x=0.096cm,y=.59cm]
-\foreach \x in {-30,-20,-10,10,20,30} {
-  \draw[ink!17] (\x,-.48)--(\x,3.43);
-  \node[detail] at (\x,-.83) {\x};
+\begin{tikzpicture}[font=\footnotesize\sffamily]
+\begin{scope}[x=.535cm,y=.04cm]
+\node[anchor=west,text=indexblue] at (.25,191) {\textbf{Key bytes per member}};
+\foreach \v in {140,160,180}{
+  \draw[ink!17] (.65,\v) -- (12.35,\v);
+  \node[anchor=east] at (.58,\v) {\v};
 }
-\draw[ink!72,thick] (0,-.48)--(0,3.43);
-\node[detail] at (0,-.83) {0};
-\foreach \y/\name in {0/List,1/Free,2/Create,3/Lookup}{
-  \node[detail,anchor=east] at (-32,\y) {\name};
-  \draw[ink!12] (-30,\y)--(30,\y);
+\draw[ink!60,densely dashed] (4.5,137) -- (4.5,184);
+\draw[indexblue,line width=.85pt] plot[mark=*,mark size=1.25pt] coordinates {\WidthGrowth};
+\node[anchor=west,text=indexblue] at (4.64,155) {Second block at width 5};
+\end{scope}
+\begin{scope}[shift={(0,-4.2)},x=.535cm,y=.108cm]
+\node[anchor=west,text=valuegreen] at (.25,81) {\textbf{Lookup time (ns)}};
+\foreach \v in {65,70,75}{
+  \draw[ink!17] (.65,\v) -- (12.35,\v);
+  \node[anchor=east] at (.58,\v) {\v};
 }
-\PairedPoints
-\node[detail] at (-15,-1.65) {String tags faster};
-\node[detail] at (15,-1.65) {Native types faster};
+\draw[ink!60,densely dashed] (4.5,63) -- (4.5,78);
+\draw[valuegreen!50,line width=.5pt] plot coordinates {\WidthLower};
+\draw[valuegreen!50,line width=.5pt] plot coordinates {\WidthUpper};
+\draw[valuegreen,line width=.85pt] plot[mark=*,mark size=1.25pt] coordinates {\WidthLookup};
+\foreach \v in {1,...,12} \node at (\v,61.8) {\v};
+\node at (6.5,58.7) {Signed 32-bit elements per name};
+\end{scope}
 \end{tikzpicture}
-\caption{Time saved by native types, in percent of the tagged time at 65,536 members. Each dot is one paired trial. Vertical offsets separate trials. The free operation has one reversal of more than 25\%.}
-\label{fig:paired}
+\caption{\meas{} Width sweep at 4,096 names. Dots show medians.
+The light green lines show the lookup quartiles. Starting at the
+fifth element the name record needs a second key block.}
+\label{fig:width}
 \end{figure}
 
-Figure~\ref{fig:paired} compares matched trials. For each trial we calculate $100(1-T_\mathrm{mixed}/T_\mathrm{tagged})$. This preserves reversals that a single ratio of medians can obscure. For example, the list time improves in six of nine pairs, even though its median across all runs is slightly worse. This sensitivity is why we avoid assigning a list-time advantage to either representation.
+\paragraph{Array width.}
+For each width $w$ we store the $w$ consecutive integers starting
+at ordinal $i$ as name $i$. Figure~\ref{fig:width} shows the
+predicted change from 144.36 to 176.36 bytes per member when
+the raw record grows from 31 to 35 bytes. The lookup curve is not
+monotone. The alternating values are consistent with different
+tail lengths in the word-at-a-time hash. The experiment varies
+both the hash input and the name representation, so it cannot
+isolate that explanation.
 
-\subsection{When does interning close the gap?}
-
-\begin{table}[t]
-\caption{Key-region growth in bytes per child, ascending by number of parents. Shared strings repeat across parents. Unique strings never repeat within a fill.}
+\begin{table*}[t]
+\caption{\meas{} First-fill key bytes per member for 65,536
+children in total, sorted by increasing parent count. The repeated
+columns share the same names across all parents. Distinct columns
+use disjoint names. Integer is an inline unsigned identifier.}
 \label{tab:reuse}
-\centering\small
-\setlength{\tabcolsep}{3pt}
-\begin{tabular}{@{}rrrrr@{}}
+\centering
+\small
+\setlength{\tabcolsep}{6.1pt}
+\begin{tabular}{@{}rrrrrrrr@{}}
 \toprule
-Parents & Children each & uint64 & Shared & Unique\\
+& & & \multicolumn{2}{c}{Decimal string} & \multicolumn{3}{c}{Coordinate}\\
+\cmidrule(lr){4-5}\cmidrule(lr){6-8}
+Parents & Per parent & Integer & Repeated & Distinct & Repeated array & Repeated text & Distinct array\\
 \midrule
 \ReuseRows
 \bottomrule
 \end{tabular}
-\end{table}
+\end{table*}
 
-A runtime record often uses the same field names as thousands of other records. To separate the effect of naming from directory size we hold the total at 65,536 children. We first create the parents, each identified by a 32-bit unsigned segment. We then fill them with integer children, the same set of ten-byte strings in each parent, or globally distinct ten-byte strings. The parent setup is excluded. We release every child and repeat twice with disjoint new payloads. Every listing must report the expected full or empty count. This separate capacity experiment uses twelve layouts. A second run reproduced all 36 frontier readings exactly.
-
-Table~\ref{tab:reuse} shows the first cycle. Moving from one parent to 256 changes the cost difference between repeated strings and integers from 42.67 to 0.17 bytes per child. With 4,096 parents the difference is about 0.01 bytes. Distinct strings still cost about 42.67 additional bytes at each size. The application implication is direct. Choosing integer identifiers to avoid unique decimal names can save space. Renaming frequently repeated field strings solely to save space offers little benefit here.
-
-Across these layouts the second fill increased the frontier by at most 96 bytes in total. The third did not extend it. This result is consistent with reuse of released nodes and name blocks under fixed sizes. It establishes neither a bound on fragmentation under variable lengths nor the return of physical pages to the operating system.
-
-\subsection{How should a caller present a path?}
-
-\begin{table}[t]
-\caption{Mixed-key lookup in ns, ascending at 65,536 members. Each row visits the same logical members. A root call supplies five segments, an anchored call one.}
-\label{tab:paths}
-\centering\small
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Origin and format & 32 & 4,096 & 65,536\\
-\midrule
-\PathRows
-\bottomrule
-\end{tabular}
-\end{table}
-
-The full prefix is \key{/runtime/vthread/7/frame/}. Its four components are strings in every configuration. A typed terminal alternates with a decimal string. We obtain the anchor once before a trial. Timed calls include input validation, traversal, synchronization and result verification. Binary and strict text are prepared ahead of time. The timing therefore includes their parsing by the library and excludes the client's encoding cost.
-
-At 32 members, descriptors from an anchor take 44.6 ns and the corresponding root traversal takes 98.1 ns (Table~\ref{tab:paths}). At 65,536 members the medians are 128.2 and 219.4 ns. A shorter traversal helps at both sizes. It does not eliminate the cost of selecting among many siblings. The best input changes with size. The packed binary suffix takes 95.9 ns at the largest size, compared with 128.2 ns for descriptors. A compact query uses 9 or 11 bytes, while the descriptor itself uses 24 bytes and refers to a separate payload. This difference suggests a working-set effect. The experiment does not isolate cache misses from decoding costs.
-
-\subsection{Where do other indexes lead?}
-
-\begin{table}[t]
-\caption{Native typed lookups in ns, ascending at 65,536 members. The rightmost columns give the quartiles at 65,536. The primary KVSpace comparison uses descriptors at every size.}
-\label{tab:native}
-\centering\small
-\setlength{\tabcolsep}{2.9pt}
-\begin{tabular}{@{}lrrrrr@{}}
-\toprule
-System & 32 & 4,096 & 65,536 & $Q_1$ & $Q_3$\\
-\midrule
-\SystemRows
-\bottomrule
-\end{tabular}
-\end{table}
-
-Erlang ETS leads at each size in Table~\ref{tab:native}. Its 78.2 ns at 65,536 entries is below even the packed KVSpace result. ETS achieves this within an Erlang runtime. KVSpace additionally validates a directory in a process-shared mapping. The comparison gives the cost a caller observes in each environment. It does not assign the entire gap to the directory check. Conversely, the call boundaries of SQLite and Tarantool include different amounts of binding, execution and language runtime work. Their higher latencies cannot establish an ordering of the underlying index algorithms.
-
-\begin{table}[t]
-\caption{Specialized point-lookup controls in ns, ascending at 65,536. The variant table uses two native alternatives. The other rows consume the same binary suffix.}
-\label{tab:controls}
-\centering\small
-\begin{tabular}{@{}lrrr@{}}
-\toprule
-Control & 32 & 4,096 & 65,536\\
-\midrule
-\ControlRows
-\bottomrule
-\end{tabular}
-\end{table}
-
-Table~\ref{tab:controls} quantifies how much faster a narrower interface can be. The variant map reserves $N$ keys. The cuckoo map requests capacity for $2N$ keys. libart stores the identifier plus one as a pointer-sized payload so a missing value remains distinguishable. At the largest size, libart needs 42.3 ns, against 95.9 ns for the KVSpace binary interface. We have not added directory operations or shared lifetimes to these controls. A flat index is attractive when an application already has the entire key in a canonical byte representation and only needs point access.
+\paragraph{Repetition across parents.}
+We distribute a fixed population over pre-existing parents,
+fill and empty each population three times and compare the first
+high-water increments. The last two agree in all 24 cases. For
+256 parents, the repeated and distinct arrays cost 100.18 and
+146.39 bytes per child respectively (Table~\ref{tab:reuse}).
+The inline integer uses 100.00. Varying the number of parents
+also changes bucket allocation. Holding that number fixed and
+comparing repeated with distinct coordinates exposes the
+contribution of name sharing.

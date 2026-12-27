@@ -1,38 +1,85 @@
-\section{Representation in shared memory}
+\section{Two indexes and one value allocator}
+\label{sec:layout}
 
-KVSpace maps three regions for a store. The first contains the key index and store metadata. The other two contain allocator metadata and value records. A process can attach at different virtual addresses. The persistent references within this shared mapping are block numbers or byte offsets, a standard technique for address-independent mappings~\cite{boost}.
+The key region contains a hierarchy of directory nodes and a
+store-wide pool of names. They answer different questions.
+The hierarchy finds a child of a specific parent. The name pool
+finds one copy of a string or array shared by many children.
+The value allocator has a separate address space of offsets.
+Figure~\ref{fig:layout} shows the references between these structures.
 
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm]
-\node[item=indexblue,minimum width=7.65cm] (parent) at (0,0) {Parent directory \quad $\rightarrow$ \quad sibling chain and optional buckets};
-\node[item=indexblue,minimum width=3.65cm] (left) at (-2,-1.25) {String child\\name block \quad bindings};
-\node[item=indexblue,minimum width=3.65cm] (right) at (2,-1.25) {Scalar child\\inline bytes \quad bindings};
-\draw[link=indexblue] (parent.south -| left.north) -- (left.north);
-\draw[link=indexblue] (parent.south -| right.north) -- (right.north);
-\node[item=eventbrown,minimum width=3.65cm] (names) at (-2,-2.85) {String radix tree\\length, count, bytes};
-\node[item=valuegreen,minimum width=3.65cm] (body) at (2,-2.85) {Value region\\header, body, attributes};
-\draw[link=eventbrown] (left.south) -- (names.north);
-\draw[link=valuegreen] (right.south) -- (body.north);
-\draw[link=valuegreen] ([xshift=1.15cm]left.south) -- ([xshift=-1.15cm]body.north);
+\node[item=indexblue,minimum width=3.18cm] (a) at (-1.93,0)
+  {Parent $p$\\child $(0,-1)$};
+\node[item=indexblue,minimum width=3.18cm] (b) at (1.93,0)
+  {Parent $q$\\child $(0,-1)$};
+\node[item=eventbrown,minimum width=4.45cm] (n) at (0,-1.62)
+  {Interned array\\Reference count $=2$};
+\node[item=valuegreen,minimum width=3.18cm] (va) at (-1.93,-3.21)
+  {Value under $p$\\header and body};
+\node[item=valuegreen,minimum width=3.18cm] (vb) at (1.93,-3.21)
+  {Value under $q$\\header and body};
+\draw[link=eventbrown] (a.south) -- (n.north west-|a.south);
+\draw[link=eventbrown] (b.south) -- (n.north east-|b.south);
+\draw[link=valuegreen] (a.west) -- ++(-.20,0) |- (va.west);
+\draw[link=valuegreen] (b.east) -- ++(.20,0) |- (vb.east);
+\node[detail] at (0,-.78) {name references};
+\node[detail] at (0,-2.43) {independent offsets};
 \end{tikzpicture}
-\caption{A node belongs to one parent. String storage can be shared across parents. The value allocation belongs to one binding. A successful ordinary lookup never traverses the string radix tree.}
+\caption{Two leaf nodes share a name across parents. Each outer
+arrow is a value offset interpreted at the local mapping base.
+The shared record belongs to the key region.}
 \label{fig:layout}
 \end{figure}
 
-\paragraph{Cost of a child.}
-A 96-byte node spans three 32-byte key blocks. It contains parent and sibling links, the first child, a hash-chain link, table and child metadata, a cached hash, two binding offsets, a depth, a name union, a one-byte type, a bucket exponent and a directory epoch. Depth is a cumulative byte measure including separators. Subtracting the parent depth and one yields the original payload length. The union stores up to 16 scalar bytes or a 32-bit reference to a string record. A Boolean and a 128-bit scalar therefore pay for the same node. A shorter scalar does not imply a smaller node.
+\paragraph{Child selection.}
+A 96-byte node spans three 32-byte key blocks. It holds parent and
+sibling links, child metadata, a hash, two binding offsets, a depth,
+name storage, type and directory epoch. The depth accumulates
+payload lengths plus one per component, starting at one for the
+root. A candidate's depth therefore checks its payload length under
+a fixed parent. Block numbers identify nodes across mappings.
 
-\paragraph{Sharing a name.}
-A separate adaptive radix tree (ART)~\cite{art} indexes string records across the store. Each record carries its length, a reference count and the exact bytes. Branch layouts support 4, 16, 48 and 256 outgoing byte values. A new string child interns its name. Another child with the same spelling in a different directory increments the count. Adding a second binding to the same child leaves the count unchanged. Removing the last referencing node releases the record. Lookup may compare a candidate's string bytes after following its reference. It does not have to search the interning tree first.
+A small directory scans its sibling chain. Inserting the seventh
+child builds sixteen hash buckets. The table doubles when full and
+the directory drops it when a deletion leaves four children.
+A hash match narrows the search. A normal lookup still tests the
+type, length and actual bytes. The sibling chain remains available
+for enumeration, which copies each visible member into caller
+buffers without sorting. Two bindings can generate two copies.
+Work for a full list depends on both the children visited and the
+payload bytes returned.
 
-For $N$ live child nodes and a set $U$ of distinct string names, the principal live index terms are
-\[
-  96N + \sum_{s\in U} A(12+|s|) + R(U) + H,
-\]
-where $A$ includes allocation rounding, $R$ accounts for radix branches and $H$ for directory buckets. This expression excludes free blocks, store metadata and values. The measured high-water mark also counts blocks made reusable during growth. For many directories sharing the same field names, the string term can be small per child. A directory of distinct spellings stresses it more strongly.
+\paragraph{Sharing names.}
+A scalar fits in the node's sixteen-byte union. All arrays, even
+a pair that would fit inline, and all strings use a shared record.
+The store uses an adaptive radix tree with branching capacities of
+4, 16, 48 and 256, following the size-adaptive approach of
+Leis et al.~\cite{art}. A string enters the tree as its bytes.
+An array enters as a zero byte, count, element code and payload.
+The first byte separates arrays from valid strings. Equal array
+headers imply equal payload lengths. Embedded zeros therefore do
+not make an array a prefix of a different array with that header.
 
-\paragraph{Binding a value.}
-A value offset addresses a 16-byte header followed by the body and attributes. KVSpace uses Nested Slot Boxes with separate metadata~\cite{nested}. Resizing within capacity rewrites the header. When the allocation must move, the implementation initializes a new record and replaces the binding. The caller must populate the new body. There is no promise that the address or the previous contents survive growth. Removing the binding returns the allocation immediately.
+Creating a new child interns its name. Removing the node releases
+one reference, even if it previously held both bindings. Comparing
+a query with an existing child follows the stored name reference
+and compares bytes directly. It does not search the radix tree a
+second time. Storage for an array of $w$ signed 32-bit elements
+requires $12+3+4w$ bytes before rounding. The first term is the
+record header. The name therefore crosses one 32-byte block at
+$w=5$. Section~\ref{sec:space} tests this derived prediction against
+the allocator frontier.
 
-The key region grows from a 64\,MiB initial slab within a 64\,GiB reservation. The default value reservation is 512\,GiB. These are virtual extents. Long paths remain subject to address-space, allocator and metadata limits. Eliminating a fixed path buffer does not remove capacity limits.
+\paragraph{Values.}
+Every binding points to an XValue record, a 16-byte header followed
+by its body and attributes. Nested Slot Boxes manages these
+allocations~\cite{nested}. Each process adds the offset to its own
+value mapping base. A resize that fits updates the header in place.
+A moving resize installs a fresh, zero-filled payload and releases
+the previous allocation. A caller needing the old contents must
+arrange their preservation. Removing a binding also releases its
+value immediately. Free lists for key blocks and name classes can
+retain capacity after deletion.

@@ -1,49 +1,141 @@
-\section{Two processes sharing a tree}
+\section{Sharing a directory between processes}
+\label{sec:handoff}
 
-\subsection{Which lookup can the consumer avoid?}
-
-We model a runtime that publishes a frame for inspection. A frame contains 32 mixed members with eight-byte bodies. The publisher allocates the members and writes a frame number and slot identifier encoded in each value. A consumer attaches independently to the same store and checks that its value mapping has a different base address. It performs eight sequential passes over the 32 members. Every read must return the value for that frame and slot. The publisher waits for a pipe acknowledgment before freeing all 32 members. The parent remains bound throughout.
+A fast point lookup helps a reader that already knows a name.
+A reader that joins a running computation may first need to
+discover the names. We measure these cases separately. Both
+protocols use one producer and a forked reader. The reader opens
+the store again and checks that its value base differs from the
+producer's. Each trial has one warm frame and 2,000 timed frames.
+The frame timer includes creation, writing identifiers, both pipe
+signals, reads, checks and deletion. Attachment, anchor acquisition
+and buffer allocation are outside the timer.
 
 \begin{table}[t]
-\caption{Time per frame in $\mu$s, ascending by median. Each frame includes 32 creations, 256 verified reads, two pipe signals and 32 releases.}
-\label{tab:frames}
-\centering\small
+\caption{\meas{} Mixed-key lookup in nanoseconds, sorted by
+ascending median at 65,536 children. Root traverses five components.
+Anchor traverses the last one.}
+\label{tab:paths}
+\centering
+\small
+\setlength{\tabcolsep}{6pt}
 \begin{tabular}{@{}lrrr@{}}
 \toprule
-Strategy & Median & $Q_1$ & $Q_3$\\
+Start and input & 32 & 4,096 & 65,536\\
+\midrule
+\PathRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Known names.}
+First, a single-process control varies only the starting point and
+input form. The mixed keys are children of
+\key{/runtime/vthread/7/frame/}. The four prefix names are literal
+strings. At 65,536 members a prepared descriptor path takes
+230.5\,ns from the root and 115.6\,ns from the parent
+(Table~\ref{tab:paths}). Both cases return the same binding.
+
+For the handoff, both processes know the 32 mixed names before
+the first frame. The reader makes eight passes. In the root case
+both processes use full descriptor paths. We next give only the
+reader an anchor, then both processes. Finally, both use an anchor
+and the reader resolves each name only on the first pass. It
+reads all 256 identifiers in every case. Table~\ref{tab:known}
+separates the savings from skipping ancestor searches from the
+additional savings of skipping repeated lookups.
+
+\begin{table}[t]
+\caption{\meas{} Known-name handoff in microseconds per frame,
+sorted by ascending median. The cache expires at acknowledgement.}
+\label{tab:known}
+\centering
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Protocol & Median & $Q_1$ & $Q_3$\\
 \midrule
 \ExchangeRows
 \bottomrule
 \end{tabular}
 \end{table}
 
-We time 2,000 frames per trial after one warm-up frame. The interval starts just before the first measured creation and ends after the last release. Startup, connection and initial acquisition of the parent anchor are outside the interval. All four configurations use descriptors, identical membership and the same acknowledgment rule (Figure~\ref{fig:handoff}).
-
-Using only a reader anchor accounts for the first 13.6~$\mu$s of the 17.9~$\mu$s difference between root access and two anchored participants (Table~\ref{tab:frames}). The publisher benefits on both creation and release. Caching each offset at the first read removes 224 of the 256 lookups within a frame. This gives the lowest measured frame time and requires the same no-mutation interval that already protects direct reads. It would be unsafe to carry the offset cache over to the next frame. A caller that knows a frame's complete fixed layout may also prefer an array. The experiment models dynamic discovery and does not establish a speed advantage over fixed slots.
-
-\subsection{Does a scan delay unrelated writes?}
-
-A second experiment keeps a mixed directory stable and creates and frees a strict-text key under a different root child. A reader attaches separately and performs one full listing. It then either waits on a shared flag or repeatedly lists the same directory into preallocated buffers until the writer finishes. We time 512 individual pairs of creation and release under \key{/other/}. The reported median and 99th percentile use nearest ranks within each trial followed by the median across nine trials.
+\paragraph{Discovering names.}
+Now the producer generates names after the fork. In frame $f$ it
+creates the sixteen pairs $(f,-1)$ through $(f,-16)$, each with a
+leaf and a directory binding. The reader knows the parent, capacity
+and validation rule. Its lookup descriptors come only from
+\key{kvspaceListMembers}. It checks the frame and column, derives
+the expected identifier using the binding kind, resolves each
+descriptor and reads its value. A 32-bit mask verifies complete
+coverage independent of the list order. A packed reader knows how
+to split the word. A wrapped reader decodes the inner binary
+suffix and takes the binding kind from the outer descriptor.
 
 \begin{table}[t]
-\caption{Time per unrelated create--free pair in $\mu$s, ascending by number of members scanned. Both cases keep a reader attached on the second core.}
-\label{tab:contention}
-\centering\small
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}lrrrr@{}}
+\caption{\meas{} Discovery in microseconds per frame, sorted by
+ascending eight-pass median. List and First are reader intervals
+from the one-pass run. The final three columns are independent
+end-to-end measurements.}
+\label{tab:discover}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.1pt}
+\begin{tabular}{@{}lrrrrr@{}}
 \toprule
- & \multicolumn{2}{c}{Idle reader} & \multicolumn{2}{c}{Continuous list}\\
-Members & p50 & p99 & p50 & p99\\
+& \multicolumn{2}{c}{Reader} & \multicolumn{3}{c}{Whole frame}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-6}
+Name & List & First & One pass & Eight & Cached\\
+\midrule
+\DiscoveryRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+A single pass uses 32 reads. Eight passes either resolve every
+name each time or reuse offsets after the first pass. The array
+reader spends 0.55\,$\mu$s listing the members and 1.38\,$\mu$s
+on its first pass, including validation (Table~\ref{tab:discover}).
+An entire one-pass frame takes 17.7\,$\mu$s. These component
+medians exclude the producer and synchronization, so they cannot
+by themselves predict the frame time. The packed word wins on
+frame time given its shared schema. Native arrays avoid the extra
+decoding in the wrapped control and expose the element type and
+count directly. They still require agreement on what a row and
+column mean.
+
+\paragraph{Cost to an unrelated writer.}
+A different test holds a mixed directory live. The peer attaches,
+lists it once, then spins or continuously repeats the list into
+preallocated buffers. The writer measures 512 pairs of creation
+and deletion of \key{/other/@uint64:3}. No path prefix below the
+root is shared with the scanned directory. We select ranks 256 and
+507 within each trial and report their medians across trials.
+
+\begin{table}[t]
+\caption{\meas{} Unrelated create-and-free time in microseconds
+by increasing directory size. Each percentile is computed within
+a trial before taking the median across trials.}
+\label{tab:scan}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.3pt}
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Spinning peer} & \multicolumn{2}{c}{Listing peer}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Members & 50th & 99th & 50th & 99th\\
 \midrule
 \ContentionRows
 \bottomrule
 \end{tabular}
 \end{table}
 
-At 65,536 members the median pair took 0.445~$\mu$s with the idle reader and 1.31~ms under continuous listing (Table~\ref{tab:contention}). An index reader protects the complete two-pass copy. A writer must wait for it even if their paths share only the root. This experiment intentionally saturates one reader. It measures a scheduling risk for clients that poll directories, without predicting the delay caused by occasional enumeration. A directory anchor cannot remove this source of waiting.
-
-\subsection{Correctness and scope}
-
-The release measurements used unmodified capacity settings. In a separate testing build, all 13 test targets passed. A regression creates 15 potentially confusing names, adds a directory sharing a typed leaf's name and verifies results through a second mapping. The checks cover integer width, signs, Boolean versus integer, escaped strings, signed zero, distinct NaN payloads and deletion followed by recreation. A separate test exercises a one-mebibyte segment and 65,536 repeated inner components. These cases exercise concrete boundaries and do not prove freedom from concurrency errors.
-
-The workloads are synthetic. Real runtime traces are needed to establish distributions of directory fanout, type mixtures, spelling reuse and the number of reads before a binding changes. No measured process ran in a remote container or accessed object storage. The measurements concern a shared host mapping and make no durability or distributed-consistency claim.
+Table~\ref{tab:scan} illustrates why the frequency of discovery
+matters. With 65,536 children the median of the writer's 99th
+percentile rises from 0.496 to 1,730.453\,$\mu$s. A list holds the
+index read section while counting and copying the names. Anchoring
+a different parent cannot bypass exclusion. The test deliberately
+keeps a scanner active and includes scheduling and shared-memory
+effects. It gives no estimate of delays under occasional listing.
