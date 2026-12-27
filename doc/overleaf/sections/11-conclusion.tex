@@ -1,0 +1,3 @@
+\section{Conclusion}
+
+A typed path gives a shared-memory client a precise answer to a practical question. After enumerating a directory, it can address the same bound member without guessing how another process printed the name. In the measured mixed directory, carrying the type in each node reduced storage growth and mutation time compared with application-level string tags. ETS led the native point comparisons. Directory reuse paid off in a two-process frame, and a short-lived offset cache helped further. Continuous scans exposed the main limit of this design for concurrent use. Reducing the interval during which enumeration excludes unrelated writers is a concrete next step.

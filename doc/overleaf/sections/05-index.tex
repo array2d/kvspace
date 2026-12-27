@@ -1,0 +1,17 @@
+\section{Searching and changing directories}
+
+\paragraph{Small and large directories.}
+The tree stores a sibling chain for each directory. A lookup in a small directory walks that chain and compares type, length and payload. When inserting a seventh distinct child the parent builds a 16-bucket table. The table doubles when the prior capacity is full. A hash incorporates type, length and bytes. A bucket selects a collision chain, and an exact comparison decides the match. Removing a child from five physical children drops the table as the count falls to four. Larger tables can stay allocated after partial shrinkage. A table resize changes the parent's child index without moving its child nodes.
+
+Let $d$ be the number of supplied segments, $b$ their total payload length, and $c_i$ the number of candidates examined at level $i$. In addition to validation and hashing, traversal pays for $\sum_i c_i$ metadata checks and any bytes compared on matching candidates. With short collision chains this approximates work proportional to $d+b$. Adversarial collisions can raise the comparison cost. An anchor removes the skipped prefix from this computation. It leaves the last directory's candidates and synchronization costs intact.
+
+\paragraph{Two forms of reuse.}
+An anchor records a directory's node offset, depth, epoch and flags. A bound directory receives an epoch from the store's generation counter. A relative operation checks the supplied location, alignment, flags, depth and nonzero epoch before walking the suffix. Releasing the directory clears its epoch. Recreating the same name issues a new one, even if the same blocks are reused. Rebuilding buckets or replacing a still-bound directory's value need not invalidate its anchor. Callers must keep anchors associated with the store that issued them. They carry no globally unique store identifier.
+
+In contrast, a value offset points directly at an allocation. It can be cached only while an application prevents release and relocation. Its validity does not follow from the parent's epoch. This distinction matters for code that recreates the same frame repeatedly. A parent anchor can stay valid across frames, while cached offsets have to be discarded at the end of each protected interval.
+
+\paragraph{Removal.}
+A leaf release clears one binding. A directory release with live children fails. A subtree deletion walks descendants and clears both kinds of binding at every visited node, including the starting node. It therefore also removes a co-located leaf. Applications wanting to remove only that leaf use the single-binding operation. When a node has neither bindings nor children, pruning unlinks it from its parent and the collision chain, releases any name reference and returns the block to a free list. Pruning continues upward until it reaches a necessary ancestor. This design can reuse memory without preserving every historical path.
+
+\paragraph{Enumeration.}
+The typed listing operation follows the sibling chain twice when given an output buffer. The first pass determines count, payload space and maximum name length. The second copies descriptors and name bytes. A live subtree may contribute a directory entry even when it has no explicit directory binding. The implementation leaves sorting to the caller. With $m$ children and $p$ copied name bytes, listing work is proportional to $m+p$. The older string-only listing rejects visible scalar members. Silent conversion would violate round-trip identity.
