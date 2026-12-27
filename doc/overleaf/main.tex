@@ -1,0 +1,84 @@
+\documentclass[sigplan,10pt,nonacm]{acmart}
+\settopmatter{printfolios=true,printccs=false,printacmref=false}
+\setcopyright{none}
+\citestyle{acmnumeric}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\definecolor{indexblue}{HTML}{184D77}
+\definecolor{valuegreen}{HTML}{116859}
+\definecolor{eventbrown}{HTML}{994313}
+\definecolor{ink}{HTML}{293648}
+\tikzset{
+  item/.style={rounded corners=2pt,draw=#1,fill=#1!5,line width=.65pt,
+    inner sep=4pt,align=center,text=ink,font=\small\sffamily},
+  link/.style={-{Stealth[length=1.8mm]},draw=#1,line width=.7pt},
+  detail/.style={font=\footnotesize\sffamily,align=center,text=ink}
+}
+\newcommand{\key}[1]{\texttt{#1}}
+\input{sections/results}
+\begin{document}
+\title[Typed Paths in KVSpace]{Typed Paths in Shared Memory}
+\subtitle{Key Identity and Directory Reuse in KVSpace}
+\author{miaobyte}
+\renewcommand{\shortauthors}{miaobyte}
+\begin{abstract}
+A runtime may use a string, an integer and a floating-point bit pattern as distinct keys under the same parent. A second process should be able to enumerate these names, reconstruct each path and address the same objects without knowing how the first process printed numbers. KVSpace assigns a type to each path segment. Each directory indexes typed children. A separate radix tree interns string names. Scalar payloads reside in the nodes. We test which benefits come from this representation and which require reusing a directory or a value offset. For 65,536 children split evenly between integers and their decimal spellings, typed segments reduced key-region growth from 146.7 to 125.3 bytes per member relative to explicit string tags. Creation time fell from 358 to 307 ns per member. When 256 directories shared the same string names, interning brought their cost to within 0.2 bytes per member of integer names. Erlang ETS was faster on the shared point-lookup workload. In a two-process handoff, directory anchors reduced median time per frame from 46.7 to 28.8 microseconds. Caching offsets during a protected frame reduced it to 18.8. Continuous enumeration of a large directory exposed a separate limit on unrelated writers.
+\end{abstract}
+\keywords{typed keys, shared memory, hierarchical namespaces, directory traversal}
+\setlength{\emergencystretch}{2em}
+\maketitle
+\raggedbottom
+\input{sections/01-introduction}
+\input{sections/02-background}
+\input{sections/03-design}
+\input{sections/04-memory-allocator}
+\input{sections/05-index}
+\input{sections/06-engine}
+\input{sections/07-osless}
+\input{sections/08-evaluation}
+\input{sections/09-case-study}
+\input{sections/10-related}
+\input{sections/11-conclusion}
+\begin{thebibliography}{16}
+\raggedright
+\bibitem{art}
+Viktor Leis, Alfons Kemper, and Thomas Neumann. 2013.
+\href{https://doi.org/10.1109/ICDE.2013.6544812}{The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases}.
+In \emph{IEEE ICDE}, 38--49.
+\bibitem{boost}
+Ion Gazta\~naga.
+\href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/offset_ptr.html}{\emph{Mapping Address Independent Pointer: offset\_ptr}}. Boost.Interprocess 1.86.
+\bibitem{dcache}
+Linux kernel contributors.
+\href{https://docs.kernel.org/filesystems/path-lookup.html}{\emph{Pathname lookup}}. Linux kernel documentation.
+\bibitem{ets}
+Erlang/OTP contributors.
+\href{https://www.erlang.org/doc/apps/stdlib/ets.html}{\emph{ETS tables}}. See set and ordered\_set key equality and lookup\_element.
+\bibitem{foundation}
+FoundationDB contributors.
+\href{https://apple.github.io/foundationdb/data-modeling.html}{\emph{Data modeling}} and
+\href{https://github.com/apple/foundationdb/blob/main/design/tuple.md}{\emph{Tuple layer type codes and encoding}}.
+\bibitem{hazard}
+Maged M. Michael. 2004.
+\href{https://doi.org/10.1109/TPDS.2004.8}{Hazard Pointers: Safe Memory Reclamation for Lock-Free Objects}.
+\emph{IEEE TPDS} 15, 6, 491--504.
+\bibitem{kvspace}
+Array2D. \href{https://github.com/array2d/kvspace/tree/e9813f7639a1d11b7d0d828611325a5b8b848852}{\emph{KVSpace source}} at \texttt{e9813f7} and
+\href{https://github.com/array2d/kvspace/tree/ad3ed0044b7a40a694775cef173a8a5449c394a9/benchmark}{\emph{typed key benchmark, raw measurements and table generator}} at \texttt{ad3ed00}.
+\bibitem{libart}
+Armon Dadgar and contributors. \href{https://github.com/armon/libart/tree/301046804af165269e37da6725f5a4aec9ecc881}{\emph{libart}}, revision \texttt{3010468}.
+\bibitem{cuckoo}
+libcuckoo contributors. \href{https://github.com/efficient/libcuckoo/tree/e355176afb3124cced9ca57b2468c2d5a184227f}{\emph{libcuckoo}}, revision \texttt{e355176}.
+\bibitem{nested}
+Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/v0.2.1}{\emph{Nested Slot Boxes}} 0.2.1 and
+\href{https://github.com/array2d/blockmalloc/tree/v0.2.1}{\emph{blockmalloc}} 0.2.1.
+\bibitem{relative}
+Linux man-pages project. \href{https://man7.org/linux/man-pages/man2/openat.2.html}{\emph{openat(2)}}. Rationale for directory file descriptors.
+\bibitem{sqlite}
+SQLite project. \href{https://www.sqlite.org/stricttables.html}{\emph{STRICT tables}} and
+\href{https://www.sqlite.org/datatype3.html}{\emph{Datatypes in SQLite}}. See the ANY datatype, storage classes and comparisons.
+\bibitem{tarantool}
+Tarantool contributors. \href{https://www.tarantool.io/en/doc/latest/reference/reference_lua/box_space/create_index/}{\emph{Creating indexes}}. See scalar index parts and the memtx engine.
+\end{thebibliography}
+\end{document}

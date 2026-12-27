@@ -1,0 +1,20 @@
+\section{What makes two paths equal?}
+\label{sec:identity}
+
+Let a segment $s=(t,b)$ consist of a type code and an ordered sequence of payload bytes. Let $D$ be the parent directory in one store. Define the child identity and terminal binding by
+\[
+  C = \operatorname{child}(D,t,|b|,b),\qquad
+  B = \operatorname{binding}(C,k).
+\]
+The kind $k$ selects the leaf or directory binding. Equality requires the same parent, type, length and bytes. A hash match alone cannot establish identity. A path applies this rule successively from the root or from a supplied directory. All nonterminal components select the directory side. An empty suffix refers to the starting directory.
+
+\paragraph{Why type belongs to the key.}
+A value can change representation as an object is resized. Its address in the tree must still be computable before the value is found. Attaching a numeric type only to the body leaves lookup unable to distinguish two otherwise identical names. With the type in the segment, the lookup itself separates signed from unsigned, and 32-bit from 64-bit, even for the same mathematical integer. A caller with a schema that treats these as equal must normalize its names before insertion.
+
+There are 17 codes. Strings are nonempty sequences of bytes excluding NUL and slash. They undergo no Unicode normalization. A Boolean occupies one byte with value zero or one. Signed and unsigned integers have widths 8, 16, 32 and 64 bits. The seven floating formats use exponent and mantissa widths of $(4,3)$, $(5,2)$, $(5,10)$, $(8,7)$, $(8,23)$, $(11,52)$ and $(15,112)$. Scalar payloads use little-endian order. A scalar may contain a zero byte or a slash byte. An arbitrary byte array has no key type.
+
+\paragraph{Floating-point identity.}
+The implementation compares bit patterns under the selected format. For binary32, positive and negative zero occupy different paths. Repeating the same NaN payload resolves the same object. Changing the payload selects another name. This equivalence is reflexive even for NaNs and avoids arithmetic conversions during traversal. It has no implication for numeric ordering. A client wanting equality under floating-point arithmetic must choose its own treatment of zeros and NaNs.
+
+\paragraph{Structural prefixes.}
+Creating a deep key can introduce intermediate nodes without allocating values for all prefixes. Such a prefix can appear as a directory during traversal because it leads to live descendants. It cannot supply an anchor or a value offset until its directory binding exists. This distinction is essential to the round-trip rule. Every bound key has a value, including an explicitly created directory with a zero-length body. A routing node alone is not a bound key.

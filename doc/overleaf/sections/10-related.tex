@@ -1,0 +1,12 @@
+\section{Related work}
+
+\paragraph{Typed names.}
+FoundationDB's tuple layer encodes typed components into an ordered byte string and supports prefix ranges~\cite{foundation}. It offers a useful way to distinguish structures such as a numeric identifier followed by a field name. KVSpace uses typed components as independently indexed children. Its binary input need not preserve numeric sort order, and a parent can enumerate the next components directly. Exact term equality in ETS~\cite{ets} is another precedent for avoiding accidental numeric coercion. SQLite and Tarantool illustrate why a declaration that an index accepts several types is insufficient to specify its equality relation~\cite{sqlite,tarantool}.
+
+\paragraph{Relative access.}
+Linux pathname lookup consults cached directory entries keyed by parent and component~\cite{dcache}. A directory file descriptor lets \key{openat} start from an already resolved directory~\cite{relative}. These interfaces motivate a distinction between locating a parent and naming an object below it. The KVSpace anchor identifies one directory binding within a store. Releasing that binding invalidates the anchor, whereas a held file descriptor has its own reference lifetime. An inode alone does not encode the parent and component relationship.
+
+\paragraph{Index layout and lifetime.}
+ART adapts its branch representation to the number of distinct next bytes~\cite{art}. KVSpace uses that property for the string pool and a separate choice of chain or hash buckets for a directory. The distinction matters for scalar keys, which never enter the name pool. Address-independent offsets solve relocation across mappings~\cite{boost}. Safe concurrent reclamation is a separate problem, addressed in other designs by mechanisms such as hazard pointers~\cite{hazard}. Our frame protocol instead establishes an explicit end to direct access before release.
+
+The contribution here is the combination of segment-level identity, direct typed enumeration and relative allocation, together with measurements separating the costs of those choices. Numeric keys, relative lookup and string interning all have prior uses.

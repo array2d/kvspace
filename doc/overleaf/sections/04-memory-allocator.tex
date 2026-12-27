@@ -1,0 +1,38 @@
+\section{Representation in shared memory}
+
+KVSpace maps three regions for a store. The first contains the key index and store metadata. The other two contain allocator metadata and value records. A process can attach at different virtual addresses. The persistent references within this shared mapping are block numbers or byte offsets, a standard technique for address-independent mappings~\cite{boost}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[item=indexblue,minimum width=7.65cm] (parent) at (0,0) {Parent directory \quad $\rightarrow$ \quad sibling chain and optional buckets};
+\node[item=indexblue,minimum width=3.65cm] (left) at (-2,-1.25) {String child\\name block \quad bindings};
+\node[item=indexblue,minimum width=3.65cm] (right) at (2,-1.25) {Scalar child\\inline bytes \quad bindings};
+\draw[link=indexblue] (parent.south -| left.north) -- (left.north);
+\draw[link=indexblue] (parent.south -| right.north) -- (right.north);
+\node[item=eventbrown,minimum width=3.65cm] (names) at (-2,-2.85) {String radix tree\\length, count, bytes};
+\node[item=valuegreen,minimum width=3.65cm] (body) at (2,-2.85) {Value region\\header, body, attributes};
+\draw[link=eventbrown] (left.south) -- (names.north);
+\draw[link=valuegreen] (right.south) -- (body.north);
+\draw[link=valuegreen] ([xshift=1.15cm]left.south) -- ([xshift=-1.15cm]body.north);
+\end{tikzpicture}
+\caption{A node belongs to one parent. String storage can be shared across parents. The value allocation belongs to one binding. A successful ordinary lookup never traverses the string radix tree.}
+\label{fig:layout}
+\end{figure}
+
+\paragraph{Cost of a child.}
+A 96-byte node spans three 32-byte key blocks. It contains parent and sibling links, the first child, a hash-chain link, table and child metadata, a cached hash, two binding offsets, a depth, a name union, a one-byte type, a bucket exponent and a directory epoch. Depth is a cumulative byte measure including separators. Subtracting the parent depth and one yields the original payload length. The union stores up to 16 scalar bytes or a 32-bit reference to a string record. A Boolean and a 128-bit scalar therefore pay for the same node. A shorter scalar does not imply a smaller node.
+
+\paragraph{Sharing a name.}
+A separate adaptive radix tree (ART)~\cite{art} indexes string records across the store. Each record carries its length, a reference count and the exact bytes. Branch layouts support 4, 16, 48 and 256 outgoing byte values. A new string child interns its name. Another child with the same spelling in a different directory increments the count. Adding a second binding to the same child leaves the count unchanged. Removing the last referencing node releases the record. Lookup may compare a candidate's string bytes after following its reference. It does not have to search the interning tree first.
+
+For $N$ live child nodes and a set $U$ of distinct string names, the principal live index terms are
+\[
+  96N + \sum_{s\in U} A(12+|s|) + R(U) + H,
+\]
+where $A$ includes allocation rounding, $R$ accounts for radix branches and $H$ for directory buckets. This expression excludes free blocks, store metadata and values. The measured high-water mark also counts blocks made reusable during growth. For many directories sharing the same field names, the string term can be small per child. A directory of distinct spellings stresses it more strongly.
+
+\paragraph{Binding a value.}
+A value offset addresses a 16-byte header followed by the body and attributes. KVSpace uses Nested Slot Boxes with separate metadata~\cite{nested}. Resizing within capacity rewrites the header. When the allocation must move, the implementation initializes a new record and replaces the binding. The caller must populate the new body. There is no promise that the address or the previous contents survive growth. Removing the binding returns the allocation immediately.
+
+The key region grows from a 64\,MiB initial slab within a 64\,GiB reservation. The default value reservation is 512\,GiB. These are virtual extents. Long paths remain subject to address-space, allocator and metadata limits. Eliminating a fixed path buffer does not remove capacity limits.

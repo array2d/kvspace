@@ -1,0 +1,28 @@
+\section{Synchronization and ownership}
+\label{sec:sync}
+
+KVSpace protects the index with a store-wide reader--writer protocol. Each attached handle claims a slot in a shared array of 64 entries. A reader increments the counter for its slot, checks the writer state and backs out if a writer has acquired the lock. A writer serializes with other writers, announces its claim and waits for existing readers to drain. Sequentially consistent counter operations and fences order the entry protocol. A reader that enters before the writer's announcement can delay it. A later reader must wait for the writer. The code also checks for dead owners when a wait persists. These checks do not constitute transactional recovery of interrupted updates.
+
+This protocol protects a traversal or a complete listing. It also serializes an insertion with a concurrent subtree removal, even if the two operations start from different anchors. A writer working on an unrelated branch can therefore be delayed by a large enumeration. A successful lookup ends its read section before returning the offset. A client dereferencing that offset outside the section must exclude concurrent relocation and release. An epoch check on the directory cannot provide this exclusion.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[detail] at (0,0) {Publisher};
+\node[detail] at (0,-1.4) {Consumer};
+\draw[link=indexblue] (.9,0) -- (7,0);
+\draw[link=valuegreen] (.9,-1.4) -- (7,-1.4);
+\node[item=indexblue] at (1.95,0) {Create, fill};
+\node[item=valuegreen] at (4.12,-1.4) {Resolve, read};
+\node[item=indexblue] at (6.18,0) {Free};
+\draw[link=indexblue] (2.98,0) -- (2.98,-1.4);
+\draw[link=valuegreen] (5.29,-1.4) -- (5.29,0);
+\node[detail] at (2.36,-.7) {Ready};
+\node[detail] at (5.94,-.7) {Done};
+\node[detail] at (4.13,-2.02) {Offset reuse is confined to one frame.};
+\end{tikzpicture}
+\caption{One publication interval. Two pipe messages coordinate direct access across mappings. The publisher waits before freeing any member.}
+\label{fig:handoff}
+\end{figure}
+
+Figure~\ref{fig:handoff} gives the rule used in our two-process experiment. A publisher initializes every value before signaling the consumer. It waits for acknowledgment before releasing any binding. The consumer drops all offsets at the end of that interval. A parent anchor can outlive the interval because the publisher keeps that directory bound. This is application-level coordination. KVSpace supplies no implicit borrow, transaction or lease on a returned offset.

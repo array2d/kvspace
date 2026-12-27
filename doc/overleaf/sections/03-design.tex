@@ -1,0 +1,35 @@
+\section{Four representations, one traversal}
+\label{sec:interface}
+
+The public functions receive a key pointer, length, optional directory anchor and format separately. The length counts bytes for encoded inputs and descriptors for a segment array. A single path parser supplies the traversal with validated segments. The same choice is available for both ends of a copy. Table~\ref{tab:example} shows the effect of the format on a suffix under \key{/vthread/}.
+
+\begin{table}[t]
+\caption{Suffixes by input format, then spelling. Hexadecimal pairs denote bytes. The last three rows illustrate how a human-readable interface disambiguates names.}
+\label{tab:example}
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Format & Input & Selected name\\
+\midrule
+Binary & \key{08 03 00 00 00} & unsigned 32-bit 3\\
+Literal & \key{@uint32:3} & string \key{@uint32:3}\\
+Segments & type 8, four bytes & unsigned 32-bit 3\\
+Strict & \key{\%40uint32:3} & string \key{@uint32:3}\\
+Strict & \key{3} & string \key{3}\\
+Strict & \key{@uint32:3} & unsigned 32-bit 3\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Text.}
+Literal text splits the path at slash characters and treats every component as a string. Strict text gives an initial \key{@} a grammatical role. Integers use a type name and decimal value. Floating names use a format and a hexadecimal representation of all bits, as in \key{@float32.e8m23:0x40400000}. The strict spelling of an initial literal \key{@} uses the escape \key{\%40}. A trailing slash selects the directory binding. A relative path omits the initial slash. Converting a scalar path to literal text fails, since this conversion would discard its identity. We reserve the root component \key{.kvspace-meta} for the store.
+
+\paragraph{Binary.}
+The high bit of each segment header records the directory flag. The remaining seven bits select a payload. Codes 1 through 16 imply a scalar width. Codes 17 through 127 represent string lengths 1 through 111 by subtracting 16. Code 0 introduces a longer length in little-endian groups of seven bits, with a continuation bit. The decoder rejects a nonminimal length and a payload extending past the input. For example, a 32-bit thread identifier needs five bytes regardless of its decimal length. No delimiter is needed inside a scalar.
+
+\paragraph{Direct input.}
+A descriptor points to bytes and carries their length, type and directory bit. For a runtime with an integer in hand, the direct form removes decimal formatting and parsing. For a stored query, packed binary can reduce the space occupied by the query itself. The measured system uses 24 bytes for a descriptor before its payload. These are different costs, even when the two forms visit identical nodes. The parser can keep eight decoded segments locally and allocates for longer paths. Validation checks all supplied segments before a mutation begins.
+
+\paragraph{Round-trip argument.}
+Let $L(D)$ be a successful typed listing while parent $D$ is stable. Each returned descriptor copies the exact byte sequence and type of one child and selects one kind. Relative lookup checks these same fields against the children of $D$. Uniqueness of the child and its binding gives the original offset for each bound member. For an unbound structural directory the descriptor permits further traversal. The argument extends to a deeper path by applying it at each parent. It ends as soon as a binding changes. A listing is a copy, and it confers no right to keep following the returned offset.
