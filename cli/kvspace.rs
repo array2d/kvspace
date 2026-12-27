@@ -39,6 +39,10 @@ struct KvspaceListing {
 const KVSPACE_KEY_BINARY: c_int = 1;
 const KVSPACE_KEY_SEGMENTS: c_int = 2;
 const KVSPACE_TEXT_STRICT: c_int = 4;
+const KVSPACE_TEXT_PRINT: c_int = 5;
+const KVSPACE_INT8: c_int = 2;
+const KVSPACE_UINT64: c_int = 9;
+const KVSPACE_FLOAT128_E15M112: c_int = 16;
 
 const KVSPACE_XVALUE_HEAD_LEN: usize = 16;
 const KVSPACE_STORAGE_NETWORK: u8 = 6;
@@ -340,10 +344,10 @@ fn list_directory(store: &Storage, path: &[KvspaceSegment], mut origin: Origin) 
     Directory { origin, members: members.into_iter(), _data: data }
 }
 
-fn member_name<'a>(store: &Storage, suffix: &[KvspaceSegment], origin: &Origin, buffer: &'a mut Vec<u8>) -> &'a str {
+fn member_name<'a>(store: &Storage, suffix: &[KvspaceSegment], origin: &Origin, output: c_int, buffer: &'a mut Vec<u8>) -> &'a str {
     let render = |data, capacity, length: &mut u64| unsafe {
         (store.key_to_text)(suffix.as_ptr(), suffix.len() as u64, origin.pointer(), KVSPACE_KEY_SEGMENTS,
-                         KVSPACE_TEXT_STRICT, data, capacity, length)
+                         output, data, capacity, length)
     };
     let mut length = 0;
     check(render(null_mut(), 0, &mut length), "format");
@@ -354,7 +358,7 @@ fn member_name<'a>(store: &Storage, suffix: &[KvspaceSegment], origin: &Origin, 
     &text[start..]
 }
 
-fn walk(store: &Storage, prefix: &str, recursive: bool) {
+fn walk(store: &Storage, prefix: &str, recursive: bool, strict: bool) {
     let mut encoded = Vec::new();
     let mut path = decode_prefix(store, prefix, &mut encoded);
     let mut directory = list_directory(store, &path, Origin::default());
@@ -376,7 +380,8 @@ fn walk(store: &Storage, prefix: &str, recursive: bool) {
         let branch = if !recursive { "" } else if last { "└── " } else { "├── " };
         path.push(member);
         let suffix = &path[directory.origin.depth..];
-        let name = member_name(store, suffix, &directory.origin, &mut buffer);
+        let output = if !strict && member.kind > KVSPACE_FLOAT128_E15M112 { KVSPACE_TEXT_PRINT } else { KVSPACE_TEXT_STRICT };
+        let name = member_name(store, suffix, &directory.origin, output, &mut buffer);
         if recursive && member.directory != 0 {
             println!("{indent}{branch}{name}");
             let child = list_directory(store, &path, directory.origin);
@@ -439,10 +444,10 @@ fn resolve_path(store: &Storage, path: &str) -> Result<String, String> {
                 }
                 continue;
             }
-            if !binary.starts_with(bytes) {
+            if !(KVSPACE_INT8..=KVSPACE_UINT64).contains(&member.kind) || !binary.starts_with(bytes) {
                 continue;
             }
-            let typed = member_name(store, &[member], &listing.origin, &mut buffer).trim_end_matches('/');
+            let typed = member_name(store, &[member], &listing.origin, KVSPACE_TEXT_STRICT, &mut buffer).trim_end_matches('/');
             if typed.split_once(':').is_some_and(|(_, value)| value == name) {
                 candidates.push(typed.to_owned());
             }
@@ -487,6 +492,7 @@ fn print_help() {
     println!("普通数字段按父目录中的实际类型解析。例如 /vthread/3 可匹配 /vthread/@uint32:3。");
     println!("多个类型匹配时退出码为 2，不执行命令。末尾 / 表示目录。");
     println!("严格文本中 3 是字符串，@uint32:3 是整数。字面名字 @uint32:3 写作 %40uint32:3，百分号写作 %25。");
+    println!("数组键写作 @[2]int32:0,-1。list 和 tree 显示 [0,-1]，加 --strict 显示可回查的类型和长度。裸 [0,-1] 是字符串。");
 }
 
 fn main() {
@@ -583,7 +589,7 @@ fn main() {
             let key = &paths[0];
             check(unsafe { (store.make_index)(store.handle, key.as_ptr(), key.len() as u64, null(), KVSPACE_TEXT_STRICT) }, command);
         }
-        "list" | "ls" | "tree" => walk(store, paths.first().map_or("/", String::as_str), command == "tree"),
+        "list" | "ls" | "tree" => walk(store, paths.first().map_or("/", String::as_str), command == "tree", strict),
         _ => unreachable!(),
     }
     connection.finish();

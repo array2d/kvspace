@@ -65,6 +65,10 @@ static int child_main(const char *dsn, void *inherited,
             ++failures;
         }
     }
+    int32_t coordinate[] = {47, -1};
+    kvspace_segment_t part = {coordinate, sizeof coordinate, kvspaceArrayType(KVSPACE_INT32, 2), 0};
+    CHECK(!kvspaceCopy(h, "c", 1, anchor, KVSPACE_TEXT_LITERAL, &part, 1, anchor, KVSPACE_KEY_SEGMENTS),
+          "copy to an anchored array in the child");
     kvspace_anchor_t bad = *anchor;
     bad.node_offset = 16;
     rc = kvspaceResolveOffset(h, "c", 1, &bad, KVSPACE_TEXT_LITERAL, &offset);
@@ -113,6 +117,8 @@ static int child_main(const char *dsn, void *inherited,
                 KVSPACE_MISSING);
         ++failures;
     }
+    CHECK(kvspaceResolveOffset(h, &part, 1, anchor, KVSPACE_KEY_SEGMENTS, &offset) == KVSPACE_MISSING,
+          "the parent released the array segment");
     if (gate_write(up_fd, failures ? 0 : 1) != 0) {
         fprintf(stderr, "child: final gate write failed\n");
         return 1;
@@ -292,6 +298,11 @@ int main(void) {
     char gate = 0;
     CHECK(gate_read(up[0], &gate) == 0 && gate == 1,
           "child stage 1 failed (gate %d)", (int)gate);
+    const char slot[] = "/p/@[2]int32:47,-1";
+    CHECK(!kvspaceResolveOffset(h, slot, sizeof slot - 1, NULL, KVSPACE_TEXT_STRICT, &resolved) &&
+          resolved != parent_offset && !memcmp(base + resolved + KVSPACE_XVALUE_HEAD_LEN, expected, 8),
+          "resolve the child's array by strict path");
+    CHECK(!kvspaceFree(h, slot, sizeof slot - 1, NULL, KVSPACE_TEXT_STRICT), "release the child's array");
     uint64_t other_offset = 0;
     CHECK(kvspaceRealloc(h, "/other/x", 8, NULL, KVSPACE_TEXT_LITERAL, 4, 0, &other_offset) ==
               KVSPACE_OK,"realloc /other/x");

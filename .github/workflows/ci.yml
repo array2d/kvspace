@@ -141,6 +141,17 @@ jobs:
           "$tool" rmtree /3/
           "$tool" --strict head /3 | grep -F 'bodylen=0'
           "$tool" --strict head /@uint32:3/ | grep -F '(nil)'
+          "$tool" mkindex '/.text/@[2]int32:0,-1/'
+          "$tool" mkindex '/.text/@[1]int32:3/'
+          "$tool" mkindex '/.text/@int32:3/'
+          "$tool" head /.text/3/ | grep -F '/.text/@int32:3/'
+          "$tool" head '/.text/[0,-1]/' | grep -F '(nil)'
+          "$tool" cp /data '/.text/@[2]int32:0,-1'
+          "$tool" list /.text/ | cut -f1 | grep -Fx '[0,-1]/'
+          "$tool" tree /.text/ | grep -F '[0,-1]'
+          "$tool" --strict list /.text/ | cut -f1 | grep -Fx '@[2]int32:0,-1'
+          "$tool" rmtree '/.text/@[2]int32:0,-1/'
+          "$tool" head '/.text/@[2]int32:0,-1' | grep -F 'bodylen=0'
           "$tool" rmtree /
           test -z "$("$tool" list /)"
           "$tool" head / | grep -F 'bodylen=0'

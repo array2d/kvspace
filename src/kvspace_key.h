@@ -25,7 +25,12 @@ static inline void close_path(path_input_t *input) {
         free(input->allocated_text);
 }
 
-enum { KEY_BLOCK_SIZE = 32 };
+enum { KEY_BLOCK_SIZE = 32, ARRAY_HEADER_SIZE = 3 };
+static inline void array_header(uint8_t *bytes, kvspace_key_type_t type) {
+    bytes[0] = 0;
+    bytes[1] = kvspaceArrayCount(type);
+    bytes[2] = kvspaceElementType(type);
+}
 static inline void *key_block_at(kvspace_t *store, uint32_t number) {
     return store->keys + (uint64_t)number * KEY_BLOCK_SIZE;
 }
@@ -47,6 +52,6 @@ static inline uint32_t name_tree_retain(kvspace_t *store, uint32_t number) {
     ++name->references;
     return number;
 }
-uint32_t name_tree_intern(kvspace_t *store, const uint8_t *bytes, uint64_t length);
+uint32_t name_tree_intern(kvspace_t *store, const kvspace_segment_t *segment);
 void name_tree_release(kvspace_t *store, uint32_t number);
 #endif

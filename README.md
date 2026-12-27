@@ -32,6 +32,35 @@ Both `kvspaceFree` and `kvspaceDeleteTree` on `/` clear **all descendants**. The
 
 The absolute root has zero segments and encodes as two bytes, `80 00` in hexadecimal. This marker is valid only as a complete path without an anchor. An empty binary key requires an anchor and addresses that anchor itself, including when the anchor points to the root.
 
+## Fixed-length array keys
+
+An array occupies **one path segment**. For example, the instruction at row 0, column −1 has the strict path `/lib/sum/.text/@[2]int32:0,-1`. Given the anchor for `/lib/sum/.text/`, a caller can look up that instruction directly from two integers.
+
+```c
+int lookup_slot(void *space, const kvspace_anchor_t *instructions,
+                int32_t row, int32_t column, uint64_t *offset) {
+    int32_t coordinate[] = {row, column};
+    kvspace_segment_t slot = {
+        .data = coordinate, .length = sizeof coordinate,
+        .type = kvspaceArrayType(KVSPACE_INT32, 2), .directory = 0
+    };
+    return kvspaceResolveOffset(space, &slot, 1, instructions, KVSPACE_KEY_SEGMENTS, offset);
+}
+```
+
+The segment length counts bytes. `kvspaceArrayCount(slot.type)` returns 2 and `kvspaceElementType(slot.type)` returns `KVSPACE_INT32`. The same segment works with allocation, copying and deletion. Set `directory = 1` for the independent directory at the same coordinate.
+
+Use `kvspaceListMembers` for directories with typed keys. Each returned segment can be used directly for a lookup under the same parent. The C functions `kvspaceList` and `kvspaceListLength` accept only directories whose members all have string names.
+
+- Each array contains 1–12 elements of one type. The limit applies per segment. Supported elements are booleans, signed and unsigned integers of 8, 16, 32 or 64 bits, and all KVSpace floating-point formats through 64 bits.
+- Elements use consecutive little-endian bytes. Each boolean is one byte, 0 or 1. Floating-point elements use the scalar hexadecimal bit syntax, preserving signed zero and distinct NaN payloads.
+- The binary segment starts with `00` for a value or `80` for a directory, then one byte each for the count and scalar type, followed by the payload. For example, `/@[2]uint8:0,47` encodes as `00 02 06 00 2F`. The last byte belongs to the array.
+- Arrays of every size share the string name tree. Each distinct array has one record, including its count and element type. Lookups use the caller's bytes directly. Removing the last referencing node returns the record to the key allocator.
+
+`kvspace list` and `kvspace tree` display the coordinate as `[0,-1]`. Use `--strict` for names that can be passed back to the command. In C, `KVSPACE_TEXT_PRINT` is output-only and `KVSPACE_TEXT_STRICT` round-trips. Bare `[0,-1]` always addresses a string. A one-element array, a scalar, a string and a path with multiple segments remain distinct.
+
+Rust callers can use `space.get_array(&instructions, Array::Int32(&[0, -1]))` and `space.set_array` with an anchor from `space.anchor_of`. In Python, pass `Segment.array(KVSPACE_INT32, (ctypes.c_int32 * 2)(0, -1))` directly to `space.resolve_offset` with the anchor.
+
 ## Directory operations
 
 `/data` and `/data/` are independent keys. Directory paths must end in `/`, including both paths of `cpdir`. Binary keys and segment arrays select the directory with the last segment's directory bit.
