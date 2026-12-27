@@ -77,7 +77,7 @@ jobs:
           for name in "${names[@]}"; do
             "$tool" mkindex "$thread/$name/"
           done
-          "$tool" list "$thread" > "$d/list"
+          "$tool" list "$thread/" > "$d/list"
           test "$(wc -l < "$d/list")" -eq 6
           test "$(grep -c 'storage=0$' "$d/list")" -eq 6
           for name in "${names[@]}"; do
@@ -102,7 +102,7 @@ jobs:
           "$tool" mkindex /numbers/@uint64:3/
           "$tool" mkindex /numbers/@int32:3/
           status=0
-          "$tool" list /numbers/3 2>"$d/conflict" || status=$?
+          "$tool" list /numbers/3/ 2>"$d/conflict" || status=$?
           test "$status" -eq 2
           "$tool" attr "$thread/@uint32:3" | grep -F '(no attr records)'
           "$tool" cpdir /vthread/ /copy/
@@ -115,3 +115,32 @@ jobs:
           "$tool" deltree "$thread/@uint32:3/"
           "$tool" head "$thread/%40uint32:3/" | grep -F 'bodylen=0'
           "$tool" head "$thread/@uint32:3/" | grep -F '(nil)'
+          "$tool" mkindex /data/
+          "$tool" cp /data/ /data
+          "$tool" mkindex /data/x/
+          for operation in list ls tree mkindex rmdir rmtree deltree; do
+            if "$tool" "$operation" /data 2>"$d/error"; then exit 1; fi
+            grep -F '必须以 / 结尾' "$d/error"
+            if "$tool" --strict "$operation" /data; then exit 1; fi
+          done
+          if "$tool" cpdir /data/ /out; then exit 1; fi
+          if "$tool" cpdir /data /out/; then exit 1; fi
+          if "$tool" rmdir /data/; then exit 1; fi
+          if "$tool" rmdir /; then exit 1; fi
+          "$tool" head /data/x/ | grep -F 'bodylen=0'
+          "$tool" rmtree /data/
+          "$tool" head /data/x/ | grep -F '(nil)'
+          "$tool" head /data/ | grep -F '(nil)'
+          "$tool" head /data | grep -F 'bodylen=0'
+          "$tool" mkindex /data/
+          "$tool" rmdir /data/
+          "$tool" head /data/ | grep -F '(nil)'
+          "$tool" head /data | grep -F 'bodylen=0'
+          "$tool" --strict cp /data /3
+          "$tool" mkindex /@uint32:3/
+          "$tool" rmtree /3/
+          "$tool" --strict head /3 | grep -F 'bodylen=0'
+          "$tool" --strict head /@uint32:3/ | grep -F '(nil)'
+          "$tool" rmtree /
+          test -z "$("$tool" list /)"
+          "$tool" head / | grep -F 'bodylen=0'

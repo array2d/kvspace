@@ -142,15 +142,16 @@ int main(void) {
           "/ext body must remain the locator text");
     CHECK(attr_same(kv, "/ext", (const uint8_t *)"@int32", 6),
           "/ext attr must carry the extension prefix");
-    CHECK(kvspaceDeleteTree(kv, "/ptr", 4, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK,"deltree /ptr");
+    CHECK(kvspaceDeleteTree(kv, "/ptr", 4, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_INVALID, "reject leaf as tree");
+    CHECK(kvspaceFree(kv, "/ptr", 4, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK,"free /ptr");
     uint64_t ignored = 0;
     CHECK(resolve(kv, "/ptr", &ignored) == KVSPACE_MISSING,
-          "/ptr must be gone after deltree");
+          "/ptr must be gone after free");
     CHECK(resolve(kv, "/target", &ignored) == KVSPACE_OK &&
               ignored == target_offset,
-          "/target must survive deltree of a pointer to it");
+          "/target must survive freeing a pointer to it");
     CHECK(wire_same(kv, "/target", target_body, sizeof target_body),
-          "/target body changed after deltree of /ptr");
+          "/target body changed after freeing /ptr");
     CHECK(kvspaceCopy(kv, "/ext", 4, NULL, KVSPACE_TEXT_LITERAL, "/ext2", 5, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK,"cp /ext -> /ext2");
     uint64_t ext2_offset = 0;
     CHECK(resolve(kv, "/ext2", &ext2_offset) == KVSPACE_OK,

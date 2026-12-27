@@ -268,13 +268,6 @@ fn print_attributes(store: &Storage, key: &str, value: RawHead) {
     }
 }
 
-fn directory_name(path: &str) -> String {
-    if !path.starts_with('/') {
-        fatal("请使用以 / 开头的绝对路径");
-    }
-    if path.ends_with('/') { path.to_owned() } else { format!("{path}/") }
-}
-
 fn decode_prefix(store: &Storage, prefix: &str, encoded: &mut Vec<u8>) -> Vec<KvspaceSegment> {
     let encode = |data, capacity, length: &mut u64| unsafe {
         (store.key_encode)(prefix.as_ptr(), prefix.len() as u64, null(), KVSPACE_TEXT_STRICT, data, capacity, length)
@@ -363,7 +356,7 @@ fn member_name<'a>(store: &Storage, suffix: &[KvspaceSegment], origin: &Origin, 
 
 fn walk(store: &Storage, prefix: &str, recursive: bool) {
     let mut encoded = Vec::new();
-    let mut path = decode_prefix(store, &directory_name(prefix), &mut encoded);
+    let mut path = decode_prefix(store, prefix, &mut encoded);
     let mut directory = list_directory(store, &path, Origin::default());
     let mut pending = Vec::new();
     let mut indent = String::new();
@@ -415,7 +408,7 @@ fn decimal_segment(name: &str) -> Option<i128> {
     ((i64::MIN as i128..=u64::MAX as i128).contains(&value) && value.to_string() == name).then_some(value)
 }
 
-fn resolve_path(store: &Storage, command: &str, path: &str) -> Result<String, String> {
+fn resolve_path(store: &Storage, path: &str) -> Result<String, String> {
     let Some(relative) = path.strip_prefix('/') else {
         fatal("请使用以 / 开头的绝对路径");
     };
@@ -431,14 +424,12 @@ fn resolve_path(store: &Storage, command: &str, path: &str) -> Result<String, St
             continue;
         };
         let binary = number.to_le_bytes();
-        let last = consumed == path.len();
-        let subtree = last && matches!(command, "cpdir" | "deltree");
-        let directory = segment.ends_with('/') || matches!(command, "list" | "ls" | "tree" | "mkindex");
+        let directory = segment.ends_with('/');
         let parent = decode_prefix(store, &resolved, &mut encoded);
         let listing = list_directory(store, &parent, Origin::default());
         let mut candidates = Vec::new();
         for member in listing.members {
-            if !subtree && (member.directory != 0) != directory {
+            if (member.directory != 0) != directory {
                 continue;
             }
             let bytes = unsafe { std::slice::from_raw_parts(member.data, member.length as usize) };
@@ -482,15 +473,17 @@ fn print_help() {
     println!("  S3 列举只显示名字，查看单个值头请用 head");
     println!("  head <key>...      查看值头");
     println!("  attr <key>...      查看属性记录");
-    println!("  mkindex <path>     创建目录");
-    println!("  list|ls [path]     列出直接成员，默认从 / 开始");
-    println!("  tree [path]        按目录树遍历，默认从 / 开始");
+    println!("  mkindex <path/>    创建目录");
+    println!("  list|ls [path/]    列出直接成员，默认从 / 开始");
+    println!("  tree [path/]       按目录树遍历，默认从 / 开始");
     println!("  cp <src> <dst>     复制单键");
-    println!("  cpdir <src> <dst>  复制整棵子树");
-    println!("  del <key>...       删除键");
-    println!("  deltree <path>     删除整棵子树");
+    println!("  cpdir <src/> <dst/>  复制整棵子树");
+    println!("  del <key>...       精确删除单键");
+    println!("  rmdir <path/>      删除空目录");
+    println!("  rmtree <path/>     删除目录及其全部后代，也可用 deltree");
     println!("  clear              清空存储");
-    println!("共享内存中，del /、deltree / 和 clear 会删除所有子孙键，保留根目录的值和锚点。");
+    println!("目录路径必须以 / 结尾。/data 与 /data/ 是两个键，删除目录保留同名普通键。");
+    println!("del /、rmtree / 和 clear 清空所有后代，保留根目录。rmdir 不能删除根目录。");
     println!("普通数字段按父目录中的实际类型解析。例如 /vthread/3 可匹配 /vthread/@uint32:3。");
     println!("多个类型匹配时退出码为 2，不执行命令。末尾 / 表示目录。");
     println!("严格文本中 3 是字符串，@uint32:3 是整数。字面名字 @uint32:3 写作 %40uint32:3，百分号写作 %25。");
@@ -514,8 +507,16 @@ fn main() {
     };
     match (command.as_str(), paths.len()) {
         ("help" | "--help" | "-h", 0) => return print_help(),
-        ("head" | "attr" | "del", 1..) | ("list" | "ls" | "tree", 0 | 1) |
-        ("cp" | "cpdir", 2) | ("mkindex" | "deltree", 1) | ("clear", 0) => (),
+        ("rmdir", 1) if paths[0] == "/" => fatal("不能删除根目录，清空后代请用 rmtree /"),
+        ("head" | "attr" | "del", 1..) | ("cp", 2) | ("clear", 0) => (),
+        ("list" | "ls" | "tree", 0 | 1) | ("cpdir", 2) |
+        ("mkindex" | "rmdir" | "rmtree" | "deltree", 1) => {
+            for path in paths {
+                if !path.ends_with('/') {
+                    fatal(&format!("{command} 的目录路径必须以 / 结尾，收到 {path}"));
+                }
+            }
+        }
         _ => fatal("命令或参数数量无效，请用 kvspace help 查看用法"),
     }
     let address = env::var("KVSPACE").unwrap_or_else(|_| fatal("请先设置 KVSPACE"));
@@ -525,7 +526,7 @@ fn main() {
     let paths = if strict {
         paths
     } else {
-        resolved = match paths.iter().map(|path| resolve_path(store, command, path)).collect::<Result<Vec<_>, _>>() {
+        resolved = match paths.iter().map(|path| resolve_path(store, path)).collect::<Result<Vec<_>, _>>() {
             Ok(paths) => paths,
             Err(message) => {
                 eprintln!("{message}");
@@ -548,7 +549,7 @@ fn main() {
                 }
             }
         }
-        "del" => {
+        "del" | "rmdir" => {
             if paths.len() > 1 {
                 for key in paths {
                     let mut length = 0;
@@ -559,12 +560,12 @@ fn main() {
             }
             for key in paths {
                 let status = unsafe { (store.free)(store.handle, key.as_ptr(), key.len() as u64, null(), KVSPACE_TEXT_STRICT) };
-                if status != KVSPACE_MISSING {
+                if command == "rmdir" || status != KVSPACE_MISSING {
                     check(status, key);
                 }
             }
         }
-        "deltree" | "clear" => {
+        "rmtree" | "deltree" | "clear" => {
             let key = paths.first().map_or("/", String::as_str);
             if command == "clear" {
                 eprintln!("清空根目录，已删除的内容无法恢复");
@@ -579,7 +580,7 @@ fn main() {
             }, command);
         }
         "mkindex" => {
-            let key = directory_name(&paths[0]);
+            let key = &paths[0];
             check(unsafe { (store.make_index)(store.handle, key.as_ptr(), key.len() as u64, null(), KVSPACE_TEXT_STRICT) }, command);
         }
         "list" | "ls" | "tree" => walk(store, paths.first().map_or("/", String::as_str), command == "tree"),

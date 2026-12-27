@@ -81,6 +81,49 @@ class Storage(unittest.TestCase):
             self.assertEqual(reopened.get(b"", root), value)
             self.assertEqual(reopened.list("/"), [])
 
+    def test_subtree_preserves_same_name_siblings(self):
+        with kvspace_binding.KVSpace(self.address) as space:
+            for path in ("/data", "/data/", "/data/x", "/data/x/", "/data/x/y", "/out", "/out/", "/out/old"):
+                space.set(path, path.encode())
+            siblings = {path: (space.resolve_offset(path), space.get(path)) for path in ("/data", "/out")}
+            for source, target in (("/data", "/out/"), ("/data/", "/out"), ("/data", "/data/")):
+                with self.assertRaises(OSError) as error:
+                    space.copy_tree(source, target)
+                self.assertEqual(error.exception.errno, errno.EINVAL)
+            self.assertIsNotNone(space.get("/out/old"))
+            source = space.anchor_of("/data/")
+            target = space.anchor_of("/out/")
+            space.copy_tree(b"", b"", source, target)
+            for suffix in ("/", "/x", "/x/", "/x/y"):
+                self.assertEqual(space.get("/out" + suffix), space.get("/data" + suffix))
+            self.assertIsNone(space.get("/out/old"))
+            space.delete_tree(b"", source)
+            with self.assertRaises(OSError) as error:
+                space.resolve_offset(b"", source)
+            self.assertEqual(error.exception.errno, errno.ESTALE)
+            for missing in ("/data/", "/missing/"):
+                with self.assertRaises(FileNotFoundError):
+                    space.copy_tree(missing, "/out/")
+            self.assertCountEqual(space.list("/"), ["data", "out", "out/"])
+            self.assertCountEqual(space.list("/out/"), ["x", "x/"])
+            self.assertIsNotNone(space.get("/out/x/y"))
+            for path, original in siblings.items():
+                self.assertEqual((space.resolve_offset(path), space.get(path)), original)
+
+    def test_binary_directory_bit(self):
+        with kvspace_binding.KVSpace(self.address) as space:
+            leaf = kvspace_binding.key_encode("/@uint8:47")
+            directory = kvspace_binding.key_encode("/@uint8:47/")
+            space.set(leaf, b"keep")
+            space.make_index(directory)
+            for plain in (leaf, kvspace_binding.key_decode(leaf)):
+                with self.assertRaises(OSError) as error:
+                    space.delete_tree(plain)
+                self.assertEqual(error.exception.errno, errno.EINVAL)
+            space.delete_tree(kvspace_binding.key_decode(directory))
+            self.assertIsNone(space.get(directory))
+            self.assertEqual(space.get(leaf)[kvspace_binding.KVSPACE_XVALUE_HEAD_LEN:], b"keep")
+
     def test_anchor_and_key_formats(self):
         with kvspace_binding.KVSpace(self.address) as kvspace:
             kvspace.make_index("/model/")

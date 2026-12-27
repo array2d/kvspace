@@ -196,7 +196,7 @@ fn list_members(handle: *mut c_void, prefix: &str) -> Result<Vec<String>, i32> {
             )
         };
         if listing.count <= listing.member_capacity && listing.bytes <= listing.data_capacity {
-            if status == KVSPACE_MISSING || status == KVSPACE_NOT_INDEX {
+            if status == KVSPACE_MISSING && prefix.ends_with('/') {
                 return Ok(Vec::new());
             }
             if status != KVSPACE_OK {
@@ -223,7 +223,6 @@ fn list_members(handle: *mut c_void, prefix: &str) -> Result<Vec<String>, i32> {
 pub const HEAD_LENGTH: usize = 16;
 pub const KVSPACE_OK: i32 = 0;
 pub const KVSPACE_MISSING: i32 = -2;
-const KVSPACE_NOT_INDEX: i32 = -20;
 
 pub fn attribute(wire: &[u8], tag: u8) -> Option<&[u8]> {
     let mut data = ptr::null();
