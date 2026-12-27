@@ -1,4 +1,9 @@
-# malloc benchmark harness
+# Benchmark tools
+
+The KVSpace v0.3.46 paper uses [the typed key workload and table generator](../result/README.md).
+The historical allocator experiment below has its own data and dependencies.
+
+## Legacy malloc benchmark harness
 
 对 `slotsboxmalloc` 与通用分配器做对照测量。结果只进 `result/csv/`，
 列约定见 [`result/csv/SCHEMA.md`](../result/csv/SCHEMA.md)。
