@@ -212,6 +212,87 @@ class Storage(unittest.TestCase):
             self.assertEqual(names.raw, b"name\x00")
             self.assertEqual(generation.value, listing.generation)
 
+    def test_coordinate_segments(self):
+        paths = ("/lib/sum/.text/", "/lib/sum/.param/", "/vthread/@uint64:7/@uint32:1/")
+        coordinates = [(0, -1), (0, 1), (0, 0), (1, 0), (47, -2)]
+        offsets = {}
+        with kvspace_binding.KVSpace(self.address) as space:
+            for path in paths:
+                space.make_index(path)
+                anchor = space.anchor_of(path)
+                for row, column in coordinates:
+                    part = kvspace_binding.Segment.array(kvspace_binding.KVSPACE_INT32, (ctypes.c_int32 * 2)(row, column))
+                    printed = f"[{row},{column}]"
+                    strict = f"@[2]int32:{row},{column}"
+                    self.assertEqual(kvspace_binding.key_to_text(part, anchor, kvspace_binding.KVSPACE_TEXT_PRINT), printed)
+                    self.assertEqual(kvspace_binding.key_to_text(part, anchor), strict)
+                    self.assertIsNone(space.get(printed, anchor))
+                    space.set(part, strict.encode(), anchor=anchor)
+                    offset = space.resolve_offset(part, anchor)
+                    offsets[path + strict] = offset
+                    self.assertEqual(space.resolve_offset(path + strict), offset)
+                    binary = kvspace_binding.key_encode(part, anchor)
+                    self.assertEqual(binary, bytes([0, 2, kvspace_binding.KVSPACE_INT32]) + struct.pack("<ii", row, column))
+                    self.assertEqual(space.resolve_offset(binary, anchor), offset)
+                    decoded = kvspace_binding.key_decode(binary, anchor)
+                    self.assertEqual((len(decoded), decoded[0].array_count, decoded[0].element_type), (1, 2, kvspace_binding.KVSPACE_INT32))
+                    self.assertEqual(space.resolve_offset(decoded, anchor), offset)
+                listing = space.list_members(b"", anchor)
+                self.assertEqual((listing.count, listing.bytes, listing.maximum), (len(coordinates), 8 * len(coordinates), 8))
+                for index in range(listing.count):
+                    member = listing.members[index]
+                    self.assertEqual((member.type, member.length, member.directory), (part.type, 8, 0))
+                    self.assertEqual(struct.unpack("<ii", ctypes.string_at(member.data, 8)), coordinates[index])
+                    self.assertEqual(space.resolve_offset(member, anchor), offsets[path + kvspace_binding.key_to_text(member, anchor)])
+        with kvspace_binding.KVSpace(self.address) as space:
+            for path, offset in offsets.items():
+                self.assertEqual(space.resolve_offset(path), offset)
+            space.copy_tree(paths[0], "/copy/")
+            space.delete_tree(paths[0])
+            self.assertEqual(space.list("/copy/"), space.list(paths[1]))
+            self.assertEqual(space.xvalue("/copy/@[2]int32:0,-1").body, b"@[2]int32:0,-1")
+            self.assertEqual(space.xvalue(paths[2] + "@[2]int32:0,1").body, b"@[2]int32:0,1")
+
+    def test_array_depth_and_encoding(self):
+        path = ("/@[12]int64:" + ",".join(["0"] * 12)) * 32
+        binary = kvspace_binding.key_encode(path)
+        self.assertEqual(kvspace_binding.key_to_text(binary), path)
+        parts = kvspace_binding.key_decode(binary)
+        self.assertEqual((len(parts), parts[-1].length, parts[-1].array_count), (32, 96, 12))
+        with kvspace_binding.KVSpace(self.address) as space:
+            space.set(parts, b"deep")
+            self.assertEqual(space.xvalue(path).body, b"deep")
+            self.assertEqual(space.xvalue(binary).body, b"deep")
+        for size in range(1, 99):
+            with self.assertRaises(ValueError):
+                kvspace_binding.key_decode(binary[:size])
+        with self.assertRaises(ValueError):
+            kvspace_binding.key_to_text(binary, output_format=kvspace_binding.KVSPACE_TEXT_LITERAL)
+
+    def test_array_identity(self):
+        keys = ["@int32:0", "@[1]int32:0", "@[2]int32:0,1", "@[2]int32:1,0", "@[2]uint32:0,1", "[0,1]",
+                "%40[2]int32:0,1", "@[1]uint8:1", "@[2]uint8:1,0", "@[2]uint8:0,47", "@[2]uint8:47,0",
+                "@[1]float32.e8m23:0x00000000", "@[1]float32.e8m23:0x80000000",
+                "@[1]float32.e8m23:0x7FC00001", "@[1]float32.e8m23:0x7FC00002"]
+        with kvspace_binding.KVSpace(self.address) as space:
+            for index, name in enumerate(keys):
+                space.set("/" + name, bytes([index]))
+            space.set("/0/1", b"nested")
+            space.set("/@[2]int32:0,1/", b"directory")
+            space.set("/@[2]int32:0,1/@[1]uint8:0", b"child")
+            self.assertCountEqual(space.list("/"), keys + ["0/", "@[2]int32:0,1/"])
+            directory = space.anchor_of("/@[2]int32:0,1/")
+            self.assertEqual(space.xvalue(b"", anchor=directory).body, b"directory")
+            space.copy_tree(b"", "/target/", source_anchor=directory)
+            space.delete_tree(b"", anchor=directory)
+            with self.assertRaises(OSError) as error:
+                space.resolve_offset(b"", anchor=directory)
+            self.assertEqual(error.exception.errno, errno.ESTALE)
+            self.assertEqual(space.xvalue("/target/@[1]uint8:0").body, b"child")
+            self.assertEqual(space.xvalue("/0/1").body, b"nested")
+            for index, name in enumerate(keys):
+                self.assertEqual(space.xvalue("/" + name).body, bytes([index]))
+
     def test_mixed_members(self):
         keys = ["65", "@int64:65", "%40int64:65", "@bool:true", "@float64.e11m52:0x8000000000000000"]
         with kvspace_binding.KVSpace(self.address) as kvspace:

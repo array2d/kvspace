@@ -8,11 +8,74 @@ const KVSPACE_KEY_SEGMENTS: i32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+pub struct Anchor {
+    node_offset: u64,
+    epoch: u64,
+    depth: u64,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 struct Segment {
     data: *const u8,
     length: u64,
     kind: i32,
     directory: u32,
+}
+
+macro_rules! array_elements {
+    ($($variant:ident($element:ty) = $code:literal),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        pub enum Array<'a> {
+            $($variant(&'a [$element]),)+
+        }
+
+        impl Array<'_> {
+            fn segment(self) -> Result<Segment, i32> {
+                let (data, length, count, element) = match self {
+                    $(Self::$variant(values) => (
+                        values.as_ptr().cast(), std::mem::size_of_val(values), values.len(), $code
+                    ),)+
+                };
+                if !(1..=12).contains(&count) {
+                    return Err(-22);
+                }
+                Ok(Segment { data, length: length as u64, kind: (count as i32) << 4 | element, directory: 0 })
+            }
+        }
+    };
+}
+
+array_elements! {
+    Bool(bool) = 1, Int8(i8) = 2, Int16(i16) = 3, Int32(i32) = 4, Int64(i64) = 5,
+    Uint8(u8) = 6, Uint16(u16) = 7, Uint32(u32) = 8, Uint64(u64) = 9,
+    Float8E4M3(u8) = 10, Float8E5M2(u8) = 11, Float16E5M10(u16) = 12,
+    Float16E8M7(u16) = 13, Float32E8M23(f32) = 14, Float64E11M52(f64) = 15,
+}
+
+enum Key<'a> {
+    Text(&'a str),
+    Member(&'a Anchor, &'a Segment),
+}
+
+impl Key<'_> {
+    fn arguments(self) -> (*const c_char, u64, *const c_void, i32) {
+        match self {
+            Self::Text(text) => (
+                text.as_ptr().cast(),
+                text.len() as u64,
+                ptr::null(),
+                KVSPACE_TEXT_STRICT,
+            ),
+            Self::Member(anchor, part) => (
+                ptr::from_ref(part).cast(),
+                1,
+                ptr::from_ref(anchor).cast(),
+                KVSPACE_KEY_SEGMENTS,
+            ),
+        }
+    }
 }
 
 #[repr(C)]
@@ -68,6 +131,14 @@ mod ffi {
         pub fn kvspaceConnect(dsn: *const c_char) -> *mut c_void;
         pub fn kvspaceClose(h: *mut c_void);
         pub fn kvspaceXvalueInProcessAddress(h: *mut c_void) -> *mut u8;
+        pub fn kvspaceAnchorOf(
+            handle: *mut c_void,
+            key: *const u8,
+            length: u64,
+            anchor: *const Anchor,
+            format: i32,
+            output: *mut Anchor,
+        ) -> i32;
         pub fn kvspaceResolveOffset(
             h: *mut c_void,
             key: *const c_char,
@@ -275,22 +346,39 @@ impl KVSpace {
         Ok(unsafe { base.add(offset as usize) })
     }
 
-    fn resolve(&self, key: &str) -> Result<*mut u8, i32> {
-        let mut offset = 0;
+    pub fn anchor_of(&self, directory: &str) -> Result<Anchor, i32> {
+        let mut anchor = Anchor::default();
         check(unsafe {
-            ffi::kvspaceResolveOffset(
+            ffi::kvspaceAnchorOf(
                 self.handle,
-                key.as_ptr().cast(),
-                key.len() as u64,
+                directory.as_ptr(),
+                directory.len() as u64,
                 ptr::null(),
                 KVSPACE_TEXT_STRICT,
-                &mut offset,
+                &mut anchor,
             )
+        })?;
+        Ok(anchor)
+    }
+
+    fn resolve(&self, key: Key<'_>) -> Result<*mut u8, i32> {
+        let (data, length, anchor, format) = key.arguments();
+        let mut offset = 0;
+        check(unsafe {
+            ffi::kvspaceResolveOffset(self.handle, data, length, anchor, format, &mut offset)
         })?;
         self.address(offset)
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>, i32> {
+        self.get_key(Key::Text(key))
+    }
+
+    pub fn get_array(&self, anchor: &Anchor, array: Array<'_>) -> Result<Option<Vec<u8>>, i32> {
+        self.get_key(Key::Member(anchor, &array.segment()?))
+    }
+
+    fn get_key(&self, key: Key<'_>) -> Result<Option<Vec<u8>>, i32> {
         let address = match self.resolve(key) {
             Err(KVSPACE_MISSING) => return Ok(None),
             result => result?,
@@ -305,17 +393,44 @@ impl KVSpace {
     }
 
     pub fn set(&self, key: &str, body: &[u8], attributes: &[u8], storage: u8) -> Result<(), i32> {
+        self.set_key(Key::Text(key), body, attributes, storage)
+    }
+
+    pub fn set_array(
+        &self,
+        anchor: &Anchor,
+        array: Array<'_>,
+        body: &[u8],
+        attributes: &[u8],
+        storage: u8,
+    ) -> Result<(), i32> {
+        self.set_key(
+            Key::Member(anchor, &array.segment()?),
+            body,
+            attributes,
+            storage,
+        )
+    }
+
+    fn set_key(
+        &self,
+        key: Key<'_>,
+        body: &[u8],
+        attributes: &[u8],
+        storage: u8,
+    ) -> Result<(), i32> {
         if storage > 6 || attributes.len() > u16::MAX as usize {
             return Err(-22);
         }
+        let (data, length, anchor, format) = key.arguments();
         let mut offset = 0;
         check(unsafe {
             ffi::kvspaceRealloc(
                 self.handle,
-                key.as_ptr().cast(),
-                key.len() as u64,
-                ptr::null(),
-                KVSPACE_TEXT_STRICT,
+                data,
+                length,
+                anchor,
+                format,
                 body.len() as u64,
                 attributes.len() as u64,
                 &mut offset,
@@ -335,7 +450,7 @@ impl KVSpace {
     }
 
     pub fn write_body(&self, key: &str, offset: usize, data: &[u8]) -> Result<(), i32> {
-        let address = self.resolve(key)?;
+        let address = self.resolve(Key::Text(key))?;
         let length = u64::from_le(unsafe { ptr::read_unaligned(address.cast::<u64>()) }) as usize;
         if offset > length || data.len() > length - offset {
             return Err(-22);

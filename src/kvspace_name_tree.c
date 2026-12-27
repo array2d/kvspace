@@ -151,7 +151,7 @@ static bool insert_name(kvspace_t *store, uint32_t number, const shared_name_t *
     *link = split;
     return true;
 }
-uint32_t name_tree_intern(kvspace_t *store, const uint8_t *bytes, uint64_t length) {
+static uint32_t intern_bytes(kvspace_t *store, const uint8_t *bytes, uint64_t length) {
     uint64_t common = 0;
     const shared_name_t *previous = NULL;
     name_position_t position;
@@ -181,6 +181,14 @@ uint32_t name_tree_intern(kvspace_t *store, const uint8_t *bytes, uint64_t lengt
         return 0;
     }
     return number;
+}
+uint32_t name_tree_intern(kvspace_t *store, const kvspace_segment_t *segment) {
+    if (segment->type == KVSPACE_STRING)
+        return intern_bytes(store, segment->data, segment->length);
+    uint8_t name[ARRAY_HEADER_SIZE + KVSPACE_ARRAY_MAX_COUNT * sizeof(uint64_t)];
+    array_header(name, segment->type);
+    memcpy(name + ARRAY_HEADER_SIZE, segment->data, segment->length);
+    return intern_bytes(store, name, ARRAY_HEADER_SIZE + segment->length);
 }
 static void remove_name(kvspace_t *store, const shared_name_t *name) {
     uint32_t *link = &store->header->name_root;
@@ -226,17 +234,19 @@ void name_tree_release(kvspace_t *store, uint32_t number) {
     key_block_release(store, &store->header->free_names[name_class(name->length)], number);
 }
 #ifdef RECOVERY_TEST_HOOKS
-uint32_t kvspaceTestNameReferences(void *handle, const char *text) {
+uint32_t kvspaceTestSharedNameReferences(void *handle, const void *bytes, uint64_t length) {
     kvspace_t *store = handle;
     if (index_enter(store, false))
         return UINT32_MAX;
-    size_t length = strlen(text);
     name_position_t position;
-    uint32_t number = find_name(store, (const uint8_t *)text, length, &position);
+    uint32_t number = find_name(store, bytes, length, &position);
     shared_name_t *name = key_block_at(store, number);
-    uint32_t references = number && name->length == length && !memcmp(name->bytes, text, length)
+    uint32_t references = number && name->length == length && !memcmp(name->bytes, bytes, length)
                               ? name->references : 0;
     index_leave(store, false);
     return references;
+}
+uint32_t kvspaceTestNameReferences(void *handle, const char *text) {
+    return kvspaceTestSharedNameReferences(handle, text, strlen(text));
 }
 #endif

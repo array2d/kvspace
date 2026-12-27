@@ -249,6 +249,7 @@ static void test_lookup_matches_writes(void *h) {
     CHECK(kvspaceResolveOffset(h, prefix_only, strlen(prefix_only), NULL, KVSPACE_TEXT_LITERAL, &found) == KVSPACE_MISSING,
           "只是别的 key 的前缀、自身无值的路径必须 MISSING");
 }
+static const unsigned widths[] = {1,1,1,2,4,8,1,2,4,8,1,1,2,2,4,8,16};
 static void test_typed_paths(void *store, const char *address) {
     uint32_t previous_references = kvspaceTestNameReferences(store, "1");
     uint8_t payload[16] = {0};
@@ -259,7 +260,6 @@ static void test_typed_paths(void *store, const char *address) {
     kvspace_anchor_t anchor;
     assert(!kvspaceMakeIndex(store, parts, 1, NULL, KVSPACE_KEY_SEGMENTS));
     assert(!kvspaceAnchorOf(store, "/vthread/", 9, NULL, KVSPACE_TEXT_LITERAL, &anchor));
-    const unsigned widths[] = {1,1,1,2,4,8,1,2,4,8,1,1,2,2,4,8,16};
     uint64_t offsets[128], count = 0, offset;
     for (unsigned type = KVSPACE_STRING; type <= KVSPACE_FLOAT128_E15M112; ++type) {
         parts[1].type = type;
@@ -354,6 +354,92 @@ static void test_typed_paths(void *store, const char *address) {
     assert(kvspaceResolveOffset(store, parts + 1, 1, &anchor, KVSPACE_KEY_SEGMENTS, &offset) == KVSPACE_INVALID);
     parts[0].directory = 0;
     assert(kvspaceResolveOffset(store, parts, 2, NULL, KVSPACE_KEY_SEGMENTS, &offset) == KVSPACE_INVALID);
+}
+static void test_array_segments(void *store) {
+    kvspace_anchor_t origin, replica;
+    assert(!kvspaceMakeIndex(store, "/arrays/", 8, NULL, KVSPACE_TEXT_STRICT));
+    assert(!kvspaceAnchorOf(store, "/arrays/", 8, NULL, KVSPACE_TEXT_STRICT, &origin));
+    uint8_t payload[96] = {0}, encoded[99], restored[99];
+    char text[320];
+    uint64_t offsets[180], count = 0, offset, length, size, members;
+    for (unsigned element = KVSPACE_BOOL; element <= KVSPACE_FLOAT64_E11M52; ++element) {
+        for (unsigned amount = 1; amount <= 12; ++amount) {
+            kvspace_segment_t part = {payload, widths[element] * amount, kvspaceArrayType(element, amount), 0};
+            assert(kvspaceArrayCount(part.type) == amount && kvspaceElementType(part.type) == element);
+            assert(!kvspaceKeyEncode(&part, 1, &origin, KVSPACE_KEY_SEGMENTS, encoded, sizeof encoded, &size));
+            assert(size == part.length + 3 && !encoded[0] && encoded[1] == amount && encoded[2] == element);
+            assert(!kvspaceKeyToText(encoded, size, &origin, KVSPACE_KEY_BINARY, KVSPACE_TEXT_STRICT, text, sizeof text, &length));
+            assert(!kvspaceKeyEncode(text, length, &origin, KVSPACE_TEXT_STRICT, restored, sizeof restored, &members));
+            assert(members == size && !memcmp(encoded, restored, size));
+            assert(!kvspaceRealloc(store, &part, 1, &origin, KVSPACE_KEY_SEGMENTS, 1, 0, offsets + count));
+            assert(!kvspaceResolveOffset(store, encoded, size, &origin, KVSPACE_KEY_BINARY, &offset) && offset == offsets[count]);
+            assert(!kvspaceResolveOffset(store, text, length, &origin, KVSPACE_TEXT_STRICT, &offset) && offset == offsets[count]);
+            assert(kvspaceTestSharedNameReferences(store, encoded, size) == 1);
+            ++count;
+        }
+    }
+    kvspace_listing_t listing = {0};
+    assert(!kvspaceListMembers(store, NULL, 0, &origin, KVSPACE_KEY_SEGMENTS, &listing));
+    assert(listing.count == 180 && listing.count == count && listing.maximum == sizeof payload);
+    listing.members = calloc(count, sizeof *listing.members);
+    listing.member_capacity = count;
+    listing.data = malloc(listing.bytes);
+    listing.data_capacity = listing.bytes;
+    assert(!kvspaceListMembers(store, "/arrays/", 8, NULL, KVSPACE_TEXT_STRICT, &listing));
+    assert(!kvspaceCopyTree(store, NULL, 0, &origin, KVSPACE_KEY_SEGMENTS, "/replica/", 9, NULL, KVSPACE_TEXT_STRICT));
+    assert(!kvspaceAnchorOf(store, "/replica/", 9, NULL, KVSPACE_TEXT_STRICT, &replica));
+    for (unsigned index = 0; index < count; ++index) {
+        kvspace_segment_t *part = listing.members + index;
+        assert(!part->directory && part->type == kvspaceArrayType(1 + index / 12, 1 + index % 12));
+        assert(part->length == widths[1 + index / 12] * (1 + index % 12) && !memcmp(part->data, payload, part->length));
+        assert(!kvspaceKeyEncode(part, 1, &origin, KVSPACE_KEY_SEGMENTS, encoded, sizeof encoded, &size));
+        assert(kvspaceTestSharedNameReferences(store, encoded, size) == 2);
+        assert(!kvspaceFree(store, part, 1, &origin, KVSPACE_KEY_SEGMENTS));
+        assert(kvspaceTestSharedNameReferences(store, encoded, size) == 1);
+        assert(!kvspaceResolveOffset(store, part, 1, &replica, KVSPACE_KEY_SEGMENTS, &offset) && offset != offsets[index]);
+        assert(!kvspaceFree(store, encoded, size, &replica, KVSPACE_KEY_BINARY));
+        assert(!kvspaceTestSharedNameReferences(store, encoded, size));
+    }
+    free(listing.members);
+    free(listing.data);
+    assert(!kvspaceFree(store, NULL, 0, &origin, KVSPACE_KEY_SEGMENTS));
+    assert(!kvspaceFree(store, NULL, 0, &replica, KVSPACE_KEY_SEGMENTS));
+}
+static void test_invalid_arrays(void *store) {
+    static const char *const invalid[] = {
+        "/reject/@[0]int32:", "/reject/@[0]int32:1", "/reject/@[13]uint8:0,0,0,0,0,0,0,0,0,0,0,0,0",
+        "/reject/@[02]int8:0,0", "/reject/@[]int8:1",
+        "/reject/@[2]int8:0", "/reject/@[1]int8:0,1", "/reject/@[2]int8:1,", "/reject/@[2]uint8:,1",
+        "/reject/@[2]bool:true,2", "/reject/@[2]int8:1,true", "/reject/@[2]uint8:1,@int8:2",
+        "/reject/@[2]int8:1,128", "/reject/@[2]string:a,b", "/reject/@[2][1]int8:1,2",
+        "/reject/@[1]float128.e15m112:0x00000000000000000000000000000000"
+    };
+    uint64_t offset;
+    assert(kvspaceRealloc(store, "/reject/[0,1]", 13, NULL, KVSPACE_TEXT_PRINT, 0, 0, &offset) == KVSPACE_INVALID && !offset);
+    for (unsigned index = 0; index < sizeof invalid / sizeof *invalid; ++index)
+        assert(kvspaceRealloc(store, invalid[index], strlen(invalid[index]), NULL, KVSPACE_TEXT_STRICT, 0, 0, &offset) == KVSPACE_INVALID && !offset);
+    uint8_t bytes[16] = {1, 0, 2};
+    kvspace_segment_t path[] = {{"reject", 6, KVSPACE_STRING, 1}, {bytes, 1, KVSPACE_BOOL, 0}};
+    kvspace_key_type_t types[] = {kvspaceArrayType(KVSPACE_INT8, 0), kvspaceArrayType(KVSPACE_INT8, 13),
+        kvspaceArrayType(KVSPACE_STRING, 1), kvspaceArrayType(KVSPACE_FLOAT128_E15M112, 1),
+        kvspaceArrayType(kvspaceArrayType(KVSPACE_INT8, 2), 1), 0x20, 0xd1, 0x124};
+    for (unsigned index = 0; index < sizeof types / sizeof *types; ++index) {
+        path[1].type = types[index];
+        assert(kvspaceRealloc(store, path, 2, NULL, KVSPACE_KEY_SEGMENTS, 0, 0, &offset) == KVSPACE_INVALID && !offset);
+    }
+    path[1].type = kvspaceArrayType(KVSPACE_BOOL, 3);
+    for (unsigned length = 2; length <= 4; ++length) {
+        path[1].length = length;
+        assert(kvspaceRealloc(store, path, 2, NULL, KVSPACE_KEY_SEGMENTS, 0, 0, &offset) == KVSPACE_INVALID && !offset);
+    }
+    const uint8_t corrupt[][6] = {{0,0,2,0}, {0,13,2,0}, {0,1,0,0}, {0,1,16,0}, {0,1,17,0},
+                                  {0,3,1,1,0,2}, {0,2,4,0}, {0,1,2,0,17,'x'}, {0,129,0,2,1}};
+    for (unsigned index = 0; index < sizeof corrupt / sizeof *corrupt; ++index) {
+        uint8_t key[13] = {0x96,'r','e','j','e','c','t'};
+        memcpy(key + 7, corrupt[index], sizeof corrupt[index]);
+        assert(kvspaceRealloc(store, key, sizeof key, NULL, KVSPACE_KEY_BINARY, 0, 0, &offset) == KVSPACE_INVALID && !offset);
+    }
+    assert(!kvspaceTestNameReferences(store, "reject"));
 }
 static void test_name_tree(void *store) {
     char key[32] = "/prefix";
@@ -507,6 +593,10 @@ static void test_encoding(void) {
         "/@float8.e4m3:0xFF/@float8.e5m2:0x00/@float16.e5m10:0x8000/@float16.e8m7:0x7FC1",
         "/@float32.e8m23:0x80000000/@float64.e11m52:0x7FF8000000000001",
         "/@float128.e15m112:0x000102030405060708090A0B0C0D0E0F",
+        "/@[2]int32:0,-1/@[1]bool:false/@[3]uint8:1,0,47/",
+        "/@[2]int64:-9223372036854775808,9223372036854775807/@[2]uint64:18446744073709551615,0",
+        "/@[12]int64:0,0,0,0,0,0,0,0,0,0,0,0/@[12]uint64:0,0,0,0,0,0,0,0,0,0,0,0/%40array",
+        "/@[2]float32.e8m23:0x00000000,0x80000000/@[2]float64.e11m52:0x7FF8000000000001,0x7FF8000000000002",
         "/%40bool:true/%25/%01%7F%FE/栈/é/%ED%A0%80/"
     };
     uint8_t data[512], copy[512];
@@ -728,6 +818,8 @@ int main(void) {
     }
     test_encoding();
     test_binary_root(h);
+    test_invalid_arrays(h);
+    test_array_segments(h);
     test_binary_operations(h);
     test_key_formats(h);
     test_name_tree(h);

@@ -7,7 +7,8 @@ import weakref
 from ctypes import POINTER, byref, c_char_p, c_int, c_int64, c_uint8, c_uint16, c_uint32, c_uint64, c_void_p
 from pathlib import Path
 
-KVSPACE_KEY_BINARY, KVSPACE_KEY_SEGMENTS, KVSPACE_TEXT_LITERAL, KVSPACE_TEXT_STRICT = range(1, 5)
+KVSPACE_KEY_BINARY, KVSPACE_KEY_SEGMENTS, KVSPACE_TEXT_LITERAL, KVSPACE_TEXT_STRICT, KVSPACE_TEXT_PRINT = range(1, 6)
+KVSPACE_ARRAY_MAX_COUNT = 12
 (KVSPACE_STORAGE_INLINE, KVSPACE_STORAGE_REGISTER, KVSPACE_STORAGE_CHIP_CACHE,
  KVSPACE_STORAGE_DEVICE_MEMORY, KVSPACE_STORAGE_HOST_MEMORY, KVSPACE_STORAGE_LOCAL,
  KVSPACE_STORAGE_NETWORK) = range(7)
@@ -34,6 +35,20 @@ class Anchor(ctypes.Structure):
 
 class Segment(ctypes.Structure):
     _fields_ = [("data", c_void_p), ("length", c_uint64), ("type", c_int), ("directory", c_uint32)]
+
+    @classmethod
+    def array(cls, element_type, elements, directory=False):
+        if not KVSPACE_BOOL <= element_type <= KVSPACE_FLOAT64_E11M52 or not 1 <= len(elements) <= KVSPACE_ARRAY_MAX_COUNT:
+            raise ValueError("invalid array type or count")
+        return cls(ctypes.cast(elements, c_void_p), ctypes.sizeof(elements), len(elements) << 4 | element_type, directory)
+
+    @property
+    def array_count(self):
+        return self.type >> 4 if self.type > KVSPACE_FLOAT128_E15M112 else 0
+
+    @property
+    def element_type(self):
+        return self.type & 15 if self.array_count else self.type
 
 
 class Listing(ctypes.Structure):
@@ -96,9 +111,11 @@ def _key(key, anchor):
         return data, len(data), anchor, KVSPACE_TEXT_STRICT
     if isinstance(key, bytes):
         return key, len(key), anchor, KVSPACE_KEY_BINARY
+    if isinstance(key, Segment):
+        return byref(key), 1, anchor, KVSPACE_KEY_SEGMENTS
     if isinstance(key, ctypes.Array) and key._type_ is Segment:
         return key, len(key), anchor, KVSPACE_KEY_SEGMENTS
-    raise TypeError("expected a strict text key, binary key or Segment array")
+    raise TypeError("expected a strict text key, binary key, Segment or Segment array")
 
 
 def _convert(function, arguments, element, terminator=0):

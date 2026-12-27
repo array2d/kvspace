@@ -13,7 +13,7 @@ typedef struct {
     uint64_t hash, binding[2], depth;
     union {
         uint8_t scalar[16];
-        uint32_t string;
+        uint32_t shared;
     } name;
     uint8_t type, power;
     uint64_t directory_epoch;
@@ -69,10 +69,13 @@ static uint32_t *bucket(kvspace_t *store, uint32_t table, unsigned power, uint64
 static uint64_t name_length(const key_node_t *parent, const key_node_t *node) {
     return node->depth - parent->depth - 1;
 }
+static bool shared_name(const key_node_t *node) {
+    return node->type == KVSPACE_STRING || node->type > KVSPACE_FLOAT128_E15M112;
+}
 static const void *name_bytes(kvspace_t *store, const key_node_t *node) {
-    if (node->type != KVSPACE_STRING)
+    if (!shared_name(node))
         return node->name.scalar;
-    return name_tree_bytes(store, node->name.string);
+    return name_tree_bytes(store, node->name.shared) + (node->type == KVSPACE_STRING ? 0 : ARRAY_HEADER_SIZE);
 }
 static uint64_t member_hash(const kvspace_segment_t *segment) {
     const uint8_t *bytes = segment->data;
@@ -124,14 +127,14 @@ static bool equal_member(const void *left, const void *right, size_t length) {
 static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_segment_t *segment,
                           bool create, const key_node_t *source) {
     uint64_t depth = parent->depth + segment->length + 1;
-    uint32_t shared = source && source->type == KVSPACE_STRING ? source->name.string : 0;
+    uint32_t shared = source && shared_name(source) ? source->name.shared : 0;
     bool compare_hash = create || parent->buckets;
     uint64_t hash = source ? source->hash : (compare_hash ? member_hash(segment) : 0);
     uint32_t number = parent->buckets ? *bucket(store, parent->buckets, parent->power, hash) : parent->first;
     while (number) {
         key_node_t *child = node_at(store, number);
         if (child->depth == depth && child->type == segment->type && (!compare_hash || child->hash == hash) &&
-            (shared ? child->name.string == shared : equal_member(name_bytes(store, child), segment->data, segment->length)))
+            (shared ? child->name.shared == shared : equal_member(name_bytes(store, child), segment->data, segment->length)))
             return child;
         number = parent->buckets ? child->collision : child->next;
     }
@@ -146,10 +149,9 @@ static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_se
     key_node_t *child = node_at(store, number);
     *child = (key_node_t){.parent = location(store, parent), .hash = hash,
                           .binding = {UNBOUND, UNBOUND}, .type = segment->type, .depth = depth};
-    if (child->type == KVSPACE_STRING) {
-        child->name.string = shared ? name_tree_retain(store, shared)
-                                    : name_tree_intern(store, segment->data, segment->length);
-        if (!child->name.string) {
+    if (shared_name(child)) {
+        child->name.shared = shared ? name_tree_retain(store, shared) : name_tree_intern(store, segment);
+        if (!child->name.shared) {
             key_block_release(store, &store->header->free_nodes, number);
             return NULL;
         }
@@ -221,8 +223,8 @@ static void unlink_member(kvspace_t *store, key_node_t *node) {
     if (parent->first)
         node_at(store, node->next ? node->next : parent->first)->previous = node->previous;
     --parent->children;
-    if (node->type == KVSPACE_STRING)
-        name_tree_release(store, node->name.string);
+    if (shared_name(node))
+        name_tree_release(store, node->name.shared);
     key_block_release(store, &store->header->free_nodes, number);
 }
 static bool disposable(const key_node_t *node) {
@@ -380,7 +382,7 @@ static int copy_tree(kvspace_t *store, key_node_t *source, key_node_t *target) {
         }
         current = node_at(store, next);
         kvspace_segment_t part = {
-            .data = current->type == KVSPACE_STRING ? NULL : current->name.scalar,
+            .data = shared_name(current) ? NULL : current->name.scalar,
             .length = name_length(node_at(store, current->parent), current),
             .type = current->type,
         };
