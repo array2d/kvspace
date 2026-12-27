@@ -32,6 +32,17 @@ Both `kvspaceFree` and `kvspaceDeleteTree` on `/` clear **all descendants**. The
 
 The absolute root has zero segments and encodes as two bytes, `80 00` in hexadecimal. This marker is valid only as a complete path without an anchor. An empty binary key requires an anchor and addresses that anchor itself, including when the anchor points to the root.
 
+## Directory operations
+
+`/data` and `/data/` are independent keys. Directory paths must end in `/`, including both paths of `cpdir`. Binary keys and segment arrays select the directory with the last segment's directory bit.
+
+- `kvspace del /data` releases the ordinary key.
+- `kvspace rmdir /data/` releases an empty directory. It rejects nonempty directories and the root.
+- `kvspace rmtree /data/` deletes the directory and all descendants, including both `/data/x` and `/data/x/`. It preserves `/data`. The same rule applies to `deltree` and `kvspaceDeleteTree`.
+- `kvspace cpdir /data/ /out/` replaces the destination subtree, preserving both `/data` and `/out`. A missing source returns `KVSPACE_MISSING` without changing the destination.
+
+With a numeric path such as `/3/`, the command looks for matching directories only. Use `--strict` to select the string directory or spell out an integer type such as `/@uint32:3/`.
+
 ## Try it with two processes
 
 Run from the repository root on 64-bit Linux or macOS with sparse file support, Git, a C compiler, CMake and Python 3.9+.

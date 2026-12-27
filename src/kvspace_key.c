@@ -168,8 +168,11 @@ static key_node_t *member(kvspace_t *store, key_node_t *parent, const kvspace_se
     ++parent->children;
     return child;
 }
+static bool has_directory(const key_node_t *node) {
+    return node->live_children || node->binding[1] != UNBOUND;
+}
 static bool visible(const key_node_t *node) {
-    return node->live_children || node->binding[0] != UNBOUND || node->binding[1] != UNBOUND;
+    return node->binding[0] != UNBOUND || has_directory(node);
 }
 static uint32_t next_visible(kvspace_t *store, uint32_t number) {
     while (number && !visible(node_at(store, number)))
@@ -248,10 +251,8 @@ static int locate(kvspace_t *store, const segment_path_t *path, bool create, key
     for (uint64_t index = 0; index < path->count; ++index) {
         key_node_t *next = member(store, node, path->segments + index, create, NULL);
         if (!next) {
-            if (!create) {
-                *result = node;
+            if (!create)
                 return KVSPACE_MISSING;
-            }
             prune(store, node);
             return KVSPACE_BACKEND;
         }
@@ -296,6 +297,9 @@ static uint64_t duplicate_value(kvspace_t *store, uint64_t offset) {
         memcpy(store->region_data.base + copy, source, size);
     return copy;
 }
+static unsigned first_tree_binding(const key_node_t *base, const key_node_t *node) {
+    return node == base;
+}
 static void sweep(kvspace_t *store, key_node_t *base, bool remove, bool reclaim) {
     key_node_t *node = base;
     for (;;) {
@@ -304,7 +308,7 @@ static void sweep(kvspace_t *store, key_node_t *base, bool remove, bool reclaim)
         for (;;) {
             uint32_t parent = node->parent, next = node->next;
             if (remove && parent) {
-                for (unsigned kind = 0; kind < 2; ++kind)
+                for (unsigned kind = first_tree_binding(base, node); kind < 2; ++kind)
                     if (node->binding[kind] != UNBOUND)
                         replace_binding(store, node, kind, UNBOUND);
             }
@@ -349,7 +353,7 @@ static int copy_tree(kvspace_t *store, key_node_t *source, key_node_t *target) {
     key_node_t *current = source, *destination = target;
     int status = KVSPACE_BACKEND;
     for (;;) {
-        for (unsigned kind = 0; kind < 2; ++kind) {
+        for (unsigned kind = first_tree_binding(source, current); kind < 2; ++kind) {
             if (current->binding[kind] == UNBOUND)
                 continue;
             if (count == capacity) {
@@ -400,7 +404,7 @@ finish:
 }
 
 static int list_members(kvspace_t *store, key_node_t *parent, kvspace_listing_t *listing, bool text) {
-    if (!parent->live_children && parent->binding[1] == UNBOUND)
+    if (!has_directory(parent))
         return KVSPACE_MISSING;
     uint64_t count = 0, bytes = 0, maximum = 0;
     for (uint32_t number = parent->first; number;) {
@@ -491,7 +495,7 @@ static int modify(kvspace_t *store, const segment_path_t *path, enum modificatio
     if (attributes > UINT16_MAX || body > INT32_MAX - KVSPACE_XVALUE_HEAD_LEN - attributes)
         return KVSPACE_INVALID;
     bool directory = directory_path(path);
-    if (operation == CREATE_DIRECTORY && !directory)
+    if ((operation == CREATE_DIRECTORY || operation == DELETE_TREE) && !directory)
         return KVSPACE_INVALID;
     int status = index_enter(store, true);
     if (status)
@@ -522,25 +526,14 @@ static int modify(kvspace_t *store, const segment_path_t *path, enum modificatio
     return status;
 }
 static int copy_paths(kvspace_t *store, const segment_path_t *source, const segment_path_t *target, bool tree) {
+    if (tree && (!directory_path(source) || !directory_path(target)))
+        return KVSPACE_INVALID;
     int status = index_enter(store, true);
     if (status)
         return status;
     key_node_t *from = NULL, *to = NULL;
     status = locate(store, source, false, &from);
-    if (tree && status == KVSPACE_MISSING) {
-        status = locate(store, target, false, &to);
-        if (status == KVSPACE_MISSING)
-            status = KVSPACE_OK;
-        else if (!status) {
-            if (contains(store, to, from))
-                status = KVSPACE_INVALID;
-            else
-                sweep(store, to, true, true);
-        }
-        index_leave(store, true);
-        return status;
-    }
-    if (!status && !tree && from->binding[directory_path(source)] == UNBOUND)
+    if (!status && (tree ? !has_directory(from) : from->binding[directory_path(source)] == UNBOUND))
         status = KVSPACE_MISSING;
     if (!status)
         status = locate(store, target, true, &to);

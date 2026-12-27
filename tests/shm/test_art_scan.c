@@ -163,18 +163,18 @@ static void t_correct(const char *db) {
                                (int32_t)permitted_len) == 0,
         "set tree value");
   free(permitted);
-  CHECK(t_cptree(kv, "/tree", "/tree_copy") == 0,
+  CHECK(t_cptree(kv, "/tree/", "/tree_copy/") == 0,
         "copy tree");
-  CHECK(t_deltree(kv, "/tree_copy") == 0,
+  CHECK(t_deltree(kv, "/tree_copy/") == 0,
         "delete copied tree");
-  CHECK(t_cptree(kv, "/d/f", "/cp") == 0, "cptree");
+  CHECK(t_cptree(kv, "/d/f/", "/cp/") == 0, "cptree");
   REQUIRE(do_list(kv, "/cp/", &ns, &n) == 0, "list /cp/");
   CHECK(n == 2 && list_has(ns, n, "p") && list_has(ns, n, "q"),
         "cptree children");
   list_free(ns, n);
   CHECK(get_int32(kv, "/cp/p") == 4 && get_int32(kv, "/cp/q") == 5,
         "cptree values");
-  CHECK(t_deltree(kv, "/d") == 0, "deltree /d");
+  CHECK(t_deltree(kv, "/d/") == 0, "deltree /d/");
   REQUIRE(do_list(kv, "/d/", &ns, &n) == 0, "list /d/ after deltree");
   CHECK(n == 0, "deltree left children %d", n);
   list_free(ns, n);

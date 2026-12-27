@@ -198,6 +198,7 @@ int main(void) {
         CHECK(kvspaceRealloc(h, "/dt/src", 7, NULL, KVSPACE_TEXT_LITERAL, 2, 0, &x) ==
                   KVSPACE_OK,
               "deltree seed /dt/src value form");
+        uint64_t sibling = x;
         CHECK(kvspaceRealloc(h, "/dt/src/a", 9, NULL, KVSPACE_TEXT_LITERAL, 1, 0, &x) ==
                   KVSPACE_OK,
               "deltree seed /dt/src/a");
@@ -212,10 +213,13 @@ int main(void) {
         CHECK(kvspaceRealloc(h, "/dt/keepx/a", 11, NULL, KVSPACE_TEXT_LITERAL, 1, 0, &x) ==
                   KVSPACE_OK,
               "deltree seed /dt/keepx/a");
+        CHECK(kvspaceDeleteTree(h, "/dt/src", 7, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_INVALID,
+              "deltree 必须以 / 结尾");
+        CHECK(kvspaceResolveOffset(h, "/dt/src/sub/y", 13, NULL, KVSPACE_TEXT_LITERAL, &x) == KVSPACE_OK,
+              "非法删除不能影响后代");
         CHECK(kvspaceDeleteTree(h, "/dt/src/", 8, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK,"deltree");
-        CHECK(kvspaceResolveOffset(h, "/dt/src", 7, NULL, KVSPACE_TEXT_LITERAL, &x) ==
-                  KVSPACE_MISSING,
-              "deltree 后根（值形态）应 MISSING");
+        CHECK(kvspaceResolveOffset(h, "/dt/src", 7, NULL, KVSPACE_TEXT_LITERAL, &x) == KVSPACE_OK && x == sibling,
+              "deltree 必须保留同名普通键及其偏移");
         CHECK(kvspaceResolveOffset(h, "/dt/src/", 8, NULL, KVSPACE_TEXT_LITERAL, &x) ==
                   KVSPACE_MISSING,
               "deltree 后根（目录形态）应 MISSING");
@@ -232,6 +236,8 @@ int main(void) {
               "deltree 不得误删 /dt/keepx/a");
         CHECK(kvspaceDeleteTree(h, "/dt/src/", 8, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK,
               "deltree 应幂等");
+        CHECK(kvspaceResolveOffset(h, "/dt/src", 7, NULL, KVSPACE_TEXT_LITERAL, &x) == KVSPACE_OK && x == sibling,
+              "索引不存在时不得删除普通键");
         CHECK(kvspaceDeleteTree(h, "/dt/nope/", 9, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_OK,
               "deltree 不存在的 key 应幂等成功");
         CHECK(kvspaceResolveOffset(h, "/dt/keep", 8, NULL, KVSPACE_TEXT_LITERAL, &x) == KVSPACE_OK,

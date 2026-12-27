@@ -342,7 +342,7 @@ static void test_typed_paths(void *store, const char *address) {
     assert(kvspaceRealloc(store, "state", 5, &thread, KVSPACE_TEXT_LITERAL, 8, 0, &offset) == KVSPACE_ANCHOR_INVALID);
     assert(!kvspaceDeleteTree(store, parts, 1, NULL, KVSPACE_KEY_SEGMENTS));
     assert(!kvspaceDeleteTree(store, &duplicate, 1, NULL, KVSPACE_KEY_SEGMENTS));
-    assert(!kvspaceDeleteTree(store, "/copy", 5, NULL, KVSPACE_TEXT_LITERAL));
+    assert(!kvspaceDeleteTree(store, "/copy/", 6, NULL, KVSPACE_TEXT_LITERAL));
     assert(kvspaceTestNameReferences(store, "1") == previous_references);
     kvspaceClose(other);
     uint8_t invalid = 2;
@@ -472,7 +472,7 @@ static void test_long_paths(void *store) {
     assert(name && !kvspaceList(store, "/long/", 6, NULL, KVSPACE_TEXT_LITERAL, name, bytes, &bytes, &count, NULL));
     assert(!memcmp(name, key + 6, length + 1) && name[length + 1] == 0);
     free(name);
-    assert(!kvspaceCopyTree(store, "/long", 5, NULL, KVSPACE_TEXT_LITERAL, "/twin", 5, NULL, KVSPACE_TEXT_LITERAL));
+    assert(!kvspaceCopyTree(store, "/long/", 6, NULL, KVSPACE_TEXT_LITERAL, "/twin/", 6, NULL, KVSPACE_TEXT_LITERAL));
     key[length + 6] = 0;
     assert(kvspaceTestNameReferences(store, key + 6) == 2);
     key[length + 6] = '/';

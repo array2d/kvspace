@@ -6,7 +6,7 @@ Let a segment $s=(t,b)$ consist of a type code and an ordered sequence of payloa
   C = \operatorname{child}(D,t,|b|,b),\qquad
   B = \operatorname{binding}(C,k).
 \]
-The kind $k$ selects the leaf or directory binding. Equality requires the same parent, type, length and bytes. A hash match alone cannot establish identity. A path applies this rule successively from the root or from a supplied directory. All nonterminal components select the directory side. An empty suffix refers to the starting directory.
+Two names share a routing node $C$ when their parent, type, length and bytes match. Key equality also requires the same terminal kind $k$. Thus \key{/data} and \key{/data/} can hold independent values at one node. A trailing slash selects the directory in text, and a flag in the segment header carries the same choice in binary. All nonterminal components select the directory side. An empty suffix refers to the starting directory.
 
 \paragraph{Why type belongs to the key.}
 A value can change representation as an object is resized. Its address in the tree must still be computable before the value is found. Attaching a numeric type only to the body leaves lookup unable to distinguish two otherwise identical names. With the type in the segment, the lookup itself separates signed from unsigned, and 32-bit from 64-bit, even for the same mathematical integer. A caller with a schema that treats these as equal must normalize its names before insertion.

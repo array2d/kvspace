@@ -88,14 +88,14 @@ static void test_copy_failure(void *store) {
     assert(!kvspaceRealloc(store, "/safe/keep", 10, NULL, KVSPACE_TEXT_LITERAL, 8, 0, &keep));
     assert(!kvspaceRealloc(store, "/big/first", 10, NULL, KVSPACE_TEXT_LITERAL, 8, 0, &offset));
     assert(!kvspaceRealloc(store, "/big/value", 10, NULL, KVSPACE_TEXT_LITERAL, 1300000, 0, &offset));
-    assert(kvspaceCopyTree(store, "/big", 4, NULL, KVSPACE_TEXT_LITERAL, "/safe", 5, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_BACKEND);
+    assert(kvspaceCopyTree(store, "/big/", 5, NULL, KVSPACE_TEXT_LITERAL, "/safe/", 6, NULL, KVSPACE_TEXT_LITERAL) == KVSPACE_BACKEND);
     assert(kvspaceTestNameReferences(store, "first") == 1);
     assert(kvspaceTestNameReferences(store, "value") == 1);
     assert(!kvspaceResolveOffset(store, "/safe/keep", 10, NULL, KVSPACE_TEXT_LITERAL, &offset) && offset == keep);
     assert(kvspaceResolveOffset(store, "/safe/first", 11, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_MISSING);
     assert(kvspaceResolveOffset(store, "/safe/value", 11, NULL, KVSPACE_TEXT_LITERAL, &offset) == KVSPACE_MISSING);
-    assert(!kvspaceDeleteTree(store, "/big", 4, NULL, KVSPACE_TEXT_LITERAL));
-    assert(!kvspaceDeleteTree(store, "/safe", 5, NULL, KVSPACE_TEXT_LITERAL));
+    assert(!kvspaceDeleteTree(store, "/big/", 5, NULL, KVSPACE_TEXT_LITERAL));
+    assert(!kvspaceDeleteTree(store, "/safe/", 6, NULL, KVSPACE_TEXT_LITERAL));
 }
 static void test_name_exhaustion(const char *address) {
     pid_t child = fork();

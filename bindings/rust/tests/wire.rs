@@ -65,6 +65,10 @@ fn mixed_members() {
     std::fs::create_dir(&directory).unwrap();
     let space = KVSpace::connect(&format!("shm://{}/store", directory.display())).unwrap();
     space.make_index("/t/").unwrap();
+    space.set("/t", b"keep", &[], 0).unwrap();
+    assert_eq!(space.list("/t"), Err(-20));
+    assert_eq!(space.delete_tree("/t"), Err(-22));
+    assert_eq!(space.copy_tree("/t/", "/copy"), Err(-22));
     let mut names = [
         "65",
         "@int64:65",
@@ -80,6 +84,8 @@ fn mixed_members() {
     }
     space.copy_tree("/t/", "/copy/").unwrap();
     space.delete_tree("/t/").unwrap();
+    assert_eq!(space.get("/copy").unwrap(), None);
+    assert_eq!(&space.get("/t").unwrap().unwrap()[HEAD_LENGTH..], b"keep");
     let mut copied = space.list("/copy/").unwrap();
     copied.sort();
     assert_eq!(copied, names);
