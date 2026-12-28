@@ -1,10 +1,10 @@
 # Typed coordinates in KVSpace v0.3.46
 
-This directory contains two complete single-host runs of the paper experiments. The library comes from [33a8f0c](https://github.com/array2d/kvspace/tree/33a8f0ce24db5d3392735a7efebf1b938b3b4fec). The drivers in this checkout use that library without changing it. [KVLang 86002b4b](https://github.com/array2d/kvlang/tree/86002b4bb0c9240dc2f0468f97890238766db479) supplies the layout tool, interpreter and workloads. Its source is read from an independent archive. Nothing in this procedure needs a sibling checkout.
+This directory contains two single-host runs of the original suite and two follow-up runs of the member experiment. The library comes from [33a8f0c](https://github.com/array2d/kvspace/tree/33a8f0ce24db5d3392735a7efebf1b938b3b4fec). The drivers in this checkout use that library without changing it. [KVLang 86002b4b](https://github.com/array2d/kvlang/tree/86002b4bb0c9240dc2f0468f97890238766db479) supplies the layout tool, interpreter and workloads. Its source is read from an independent archive. Nothing in this procedure needs a sibling checkout.
 
 ## Verify the published data
 
-Run all blocks from the repository root using Bash. Python 3.10 suffices to regenerate the results. The expected SHA-256 digest of the generated TeX is `ef81b9df5966822d820e81721eea0eacae4805fa2aaec0bd101e5778cb8bc20d`. No database, compiler, KVLang installation or network is needed for this check.
+Run all blocks from the repository root using Bash. Python 3.10 suffices to regenerate the results. The expected SHA-256 digest of the generated TeX is `908c0c369915fd2dd97119d4f89731175ec5ab69a43ea3d6a512066226536820`. No database, compiler, KVLang installation or network is needed for this check.
 
 ```bash
 set -eo pipefail
@@ -13,10 +13,16 @@ python3 -B benchmark/tools/export_latex.py \
   benchmark/result/csv/name-reuse-33a8f0c.csv \
   benchmark/result/csv/kvlang-traces-86002b4b.csv \
   benchmark/result/csv/results-kvspace-33a8f0c-20261227T145432Z.csv \
+  benchmark/result/csv/members-kvspace-33a8f0c-20261228T043620Z.csv \
+  benchmark/result/csv/members-kvspace-33a8f0c-20261228T043643Z.csv \
   | sha256sum
 ```
 
-The [schema](csv/SCHEMA.md) describes the two timed files and the common trace and reuse files. Each timed file has 8,126 observations, 478 measurements for each of 17 trials. The generator rebuilds the expected schedule, checks all trial and operation counts, version, seed, units and raw divisions, and rejects missing or repeated observations. The two independent captures of each program and both runs' complete trace files matched exactly. The reuse files also matched. The paper reports each run separately. The median and lower and upper quartiles are sorted ranks 9, 5 and 13. A paired ratio divides times inside a trial before taking ranks.
+The [schema](csv/SCHEMA.md) describes the six files. Each original timing file has 8,126 observations, 478 measurements for each of 17 trials. The generator rebuilds the expected schedule, checks all trial and operation counts, version, seed, units and raw divisions, and rejects missing or repeated observations. The two independent captures of each program and both runs' complete trace files matched exactly. The reuse files also matched. The paper reports each run separately. The median and lower and upper quartiles are sorted ranks 9, 5 and 13. A paired ratio divides times inside a trial before taking ranks.
+
+## Additional reader runs
+
+The producer stays on processor 2 and the reader uses processor 4 or 6. Each file covers 17 trials of 36 configurations, or 612 rows. The earlier memory readback failure recurred before these runs. A 4 GiB probe observed four mismatches at byte 1888 within one page, with bit 60 set unexpectedly. A temporary process reproduced this pattern on cores 2, 4 and 6 and held its affected 4 KiB page during the experiment. Checks before, between and after these runs each covered 4 GiB with eight patterns and reported zero mismatches. Independent builds of the driver and library matched byte for byte. These checks do not establish hardware integrity.
 
 ## Host and build
 
@@ -115,8 +121,24 @@ for writer in 2 6; do
 done
 cmp build/results-{2,6}/traces.csv
 cmp build/results-{2,6}/reuse.csv
+```
+
+## Reproduce the two reader runs and export the tables
+
+Run this from the repository root after building the release library and measure executable. The reader suite needs no language runtime or database server. We use the [FoundationDB 8.0.1 Python tuple layer](https://pypi.org/project/foundationdb/8.0.1/) for input preparation and round-trip checks outside the timer. The last command combines both reader runs with the original suite.
+
+```bash
+set -eo pipefail
+mkdir -p build/tuple
+curl -fsSL https://files.pythonhosted.org/packages/59/1f/5fc6c0564b6dcf188aa517a6b4771c1bcc6f4fc2d888a3dcb2ca2ca820a3/foundationdb-8.0.1.tar.gz -o build/tuple/source.tar.gz
+echo '594514e1e4d0291886f6776da8d7b567f20030305821e75c036fb0649945f998  build/tuple/source.tar.gz' | sha256sum -c -
+tar -xzf build/tuple/source.tar.gz -C build/tuple --strip-components=1 foundationdb-8.0.1/fdb
+for reader in 4 6; do
+  PYTHONPATH="$PWD/build/tuple" python3 -B benchmark/run.py --suite members --tools build/tools \
+    --writer 2 --reader "$reader" --version 33a8f0c --operations 262144 --repeat 17 > "build/members-$reader.csv"
+done
 python3 -B benchmark/tools/export_latex.py build/results-2/{results,reuse,traces}.csv \
-  build/results-6/results.csv > build/results.tex
+  build/results-6/results.csv build/members-{4,6}.csv > build/results.tex
 ```
 
 ## Workloads and interpretation
