@@ -1,87 +1,94 @@
 \section{Related work}
 \label{sec:related}
 
-\paragraph{Data independence.}
-Codd argued for separating access to shared data from changes in
-its internal representation~\cite{codd}. Linda lets processes
-produce and consume tuples without naming one another~\cite{linda}.
-Our narrower concern is a mutable allocation that a later program
-can discover and use in place after its creator exits. Directory
-names survive process replacement. Clients that interpret the body
-directly still depend on the declared binary representation.
+\paragraph{Data that outlive programs.}
+Multics let programs address shared segments by name and operate
+on the original data~\cite{multics}. Opal separated addressability
+from permission in a single virtual address space~\cite{opal}.
+Mungi allowed multiple holders of an owner capability. Its ordinary
+objects survived the creating process, while explicitly temporary
+objects expired on exit~\cite{mungi,mungilink}. Twizzler later
+argued that persistent structures must be usable without the
+transient state of an individual process~\cite{twizzler}.
+KVSpace brings this separation to mutable allocations in
+ordinary process mappings. A typed path resolves to a shared
+offset, and an epoch checks the starting directory.
 
-\paragraph{Naming shared allocations.}
-Hewlett Packard Labs' Managed Data Structures is a close precedent.
-Its hierarchical namespaces provide relative lookup and typed
-bindings across processes~\cite{mds}. A caller names a member
-with a string and specifies an expected value type. In KVSpace
-the component type itself participates in choosing the member.
-The string \key{3} and the integer three can each name a different
-matrix of the same value type. YottaDB supports shared subscripted
-variables and sibling iteration~\cite{yotta}. The distinction of
-interest here is between following the current name and testing
-whether a previously selected directory is still bound.
+\paragraph{Changing applications while keeping data.}
+Codd's data independence protects applications against changes
+in the representation of stored data~\cite{codd}. Our question
+reverses the experiment by holding the data fixed and replacing a
+program. Solid explicitly separates user data from the applications
+that create and consume it. Its demonstration uses two address
+books with the same contacts~\cite{solid}. Graffiti provides
+common storage for interoperable social applications~\cite{graffiti}.
+Social.Wiki reports generating sites from prompts and describes
+how independently modified sites can continue to use the same
+data~\cite{socialwiki}. Our question is which allocations a replacement
+can enumerate and use in place.
 
-Twizzler explores object-relative addressing and late binding of
-names~\cite{twizzler}. Vineyard exposes composite data through
-typed objects and named members~\cite{vineyard}. KVSpace focuses
-on mutable bindings, which makes deletion and reuse observable
-even within a single mapped region. An inspector need not use
-the execution representation. Pharo's Sindarin interface exposes
-frames and variables to debugger scripts~\cite{sindarin}, motivating
-the on-demand view in our proposed comparison.
+\paragraph{Generated computations.}
+Bernstein argues that inexpensive generation makes temporary,
+on-demand interfaces practical~\cite{theseus}. Two preprints
+consider what stays common across such interfaces. PSI coordinates
+generated instruments through a shared context assembled for a
+language model~\cite{psi}. AFS-UI treats interfaces as projections
+over a persistent workspace~\cite{afsui}. In our experiment, the
+model writes the program. The program subsequently resolves and
+interprets binary fields without a model mediating access.
+
+\paragraph{Communication and object lifetime.}
+Linda tuples can outlive a producer and reach a later consumer.
+Their default lifetime is scoped to the distributed program
+\cite{linda}. Cloudburst accepts references to stored arguments,
+which it fetches and deserializes before function invocation
+\cite{cloudburst}. Vineyard shares typed objects across systems
+and makes them immutable upon sealing~\cite{vineyard}. KVSpace
+permits mutation and independent resizing of named cells. The
+caller coordinates publication and the lifetime of any live views.
+
+A clean exit leaves a narrower problem than a crash. UniHeap
+manages persistent objects across language runtimes~\cite{uniheap}.
+Puddles can recover persistent data without the original writer
+\cite{puddles}. Zhang et al.\ distinguish replacing a failed writer
+from retaining a shared object when all clients leave~\cite{cxlshm}.
+Our experiment retains the store while each program exits normally.
+It tests neither failure recovery nor survival of a host restart.
 
 \paragraph{Names and relative lookup.}
-Linux caches names under parents and supports relative lookup
-through a directory descriptor~\cite{dcache,relative}. A KVSpace
-anchor checks directory identity without retaining the object
-or granting access. Boost.Interprocess supports named allocation,
-iteration and segment-relative handles~\cite{boost}. A managed
-map per directory with a generation check would provide a useful
-alternative implementation.
+Hewlett Packard Labs' Managed Data Structures supports hierarchical
+namespaces with string names and expected value types~\cite{mds}.
+In KVSpace the key type also selects the member. An integer and
+a string with the same printed digits can name different matrices.
+YottaDB supports shared subscripted variables and sibling iteration
+\cite{yotta}. Linux directory descriptors support relative lookup
+\cite{dcache,relative}. A KVSpace anchor checks identity without
+retaining an object or granting rights. Boost.Interprocess provides
+named allocation, iteration and segment-relative handles~\cite{boost}.
+Pharo's Sindarin debugger exposes frames on demand~\cite{sindarin},
+motivating a comparison with views built only for inspection.
 
-\paragraph{Tuples and native keys.}
-FoundationDB's tuple layer preserves typed fields in ordered
-bytes~\cite{foundation}. ETS supports term keys. Tarantool and
-SQLite have composite indexes~\cite{ets,tarantool,sqlite}.
-A directory could combine tuples with a binding kind. KVSpace
-specializes this interface for homogeneous coordinates. Our
-comparison in Table~\ref{tab:members} times tuple bytes inside
-KVSpace and excludes both a server and Python decoding.
-
-\paragraph{In-memory indexes.}
-KVSpace uses an adaptive radix tree~\cite{art} for interning.
-Masstree divides names into fixed-size slices~\cite{masstree}.
-KVSpace lets applications choose a directory boundary at a
-component, exposing that choice through enumeration.
+\paragraph{Typed keys and indexes.}
+The FoundationDB tuple layer encodes typed fields in ordered bytes
+\cite{foundation}. ETS has term keys, and Tarantool and SQLite
+have composite indexes~\cite{ets,tarantool,sqlite}. Our tuple
+comparison times encoded keys inside KVSpace. Masstree slices
+keys at fixed widths~\cite{masstree}. KVSpace exposes application
+component boundaries and uses an adaptive radix tree for interning
+\cite{art}.
 
 \section{Limitations}
 \label{sec:limits}
 
-\paragraph{Scope of replication.}
-All timings come from one host with two processor placements.
-Local structural checks leave hardware replication open. The
-artifact records run selection and validation~\cite{artifact}.
+The timings cover one host and two processor placements
+\cite{artifact}. The four KVLang traces cover instruction and
+parameter lookups, excluding stack churn and scheduling. The
+synthetic grid repeats successful queries. External comparisons
+mix languages and runtimes. All column filters know the schema.
+We leave skew, misses, unfamiliar schemas and ordered scans open.
 
-\paragraph{Workload and comparison boundaries.}
-The four programs are shipped examples with checked answers.
-They do not constitute a production workload. Observed visits
-cover instruction and parameter directories. Replays exclude
-stack churn, scheduling and user data. We implement alternative
-keys only in the replay driver. The synthetic grid stresses
-successful lookups with a repeated permutation. Negative queries,
-long random paths and skewed large populations may behave
-differently. The external comparisons mix languages and execution
-models and cover only their common point operation. In the
-reader experiment all three consumers know which field to test.
-It does not measure discovery of an unfamiliar schema, mixed
-field types, or range scans over an ordered tuple index.
-
-\paragraph{Concurrency and failures.}
-The two-process protocol assumes cooperative clients using the
-same live store and a compatible machine representation. It
-does not test many writers, untrusted peers, cross-machine
-communication or durable storage. We exercise stale anchors and
-coordinated deletion. We do not establish safe use of escaped
-offsets, atomic multi-call updates, or recovery after a process
-dies while publishing a frame.
+Cooperating processes share a live store and a compatible machine
+representation. We test stale anchors and coordinated deletion.
+The results do not establish isolation from untrusted programs,
+atomic multi-call updates, safe use of escaped offsets or recovery
+from a crash during publication.
