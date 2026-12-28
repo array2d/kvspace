@@ -14,6 +14,7 @@ endif()
 add_library(kvspace SHARED
     src/kvspace.c
     src/kvspace_recovery.c
+    src/kvspace_resource.c
     src/kvspace_key.c
     src/kvspace_path_encoding.c
     src/kvspace_name_tree.c
@@ -78,6 +79,7 @@ if(BUILD_TESTING)
         "xvalue_layout|test_xvalue_layout"
         "storage_boundary|test_storage_boundary"
         "key_lookup|test_key_lookup"
+        "resource|test_resource"
     )
     foreach(pair IN LISTS KVSPACE_SHM_TEST_PAIRS)
         string(FIND "${pair}" "|" pair_sep)
@@ -90,6 +92,15 @@ if(BUILD_TESTING)
         target_link_libraries(shm_${shm_name} PRIVATE kvspace)
         add_test(NAME shm_${shm_name} COMMAND shm_${shm_name})
     endforeach()
+
+    add_library(test_resource_extension MODULE tests/shm/test_resource.c)
+    target_include_directories(test_resource_extension PRIVATE include)
+    target_compile_definitions(test_resource_extension PRIVATE KVSPACE_TEST_EXTENSION)
+    add_dependencies(shm_resource test_resource_extension)
+    target_compile_definitions(shm_resource PRIVATE
+        RESOURCE_EXTENSION_PATH="$<TARGET_FILE:test_resource_extension>"
+        KVSPACE_LIBRARY_PATH="$<TARGET_FILE:kvspace>")
+    set_tests_properties(shm_resource PROPERTIES TIMEOUT 90)
 
     add_executable(test_export_surface tests/test_export_surface.c)
     target_include_directories(test_export_surface PRIVATE include)
@@ -112,7 +123,7 @@ set_target_properties(kvspace PROPERTIES
 )
 
 find_package(Threads REQUIRED)
-target_link_libraries(kvspace PRIVATE Threads::Threads)
+target_link_libraries(kvspace PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 
 if(NOT BUILD_TESTING)
     set_target_properties(kvspace PROPERTIES C_VISIBILITY_PRESET hidden)
@@ -123,6 +134,7 @@ target_compile_definitions(kvspace PRIVATE _GNU_SOURCE)
 
 if(BUILD_TESTING)
     target_compile_definitions(kvspace PRIVATE RECOVERY_TEST_HOOKS)
+    target_include_directories(kvspace PRIVATE tests/shm)
 endif()
 
 target_compile_options(kvspace PRIVATE -Werror=implicit-function-declaration)
