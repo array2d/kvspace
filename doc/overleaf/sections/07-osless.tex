@@ -66,41 +66,6 @@ sizes, interleaved writes and the surrounding interpreter. It
 therefore isolates a lookup cost. Applying a replay ratio to a
 whole-call time would mix different experiments.
 
-\paragraph{Repetition within a layout.}
-Two kinds of reuse matter. Repeated visits to the same slot help
-explain why a small lookup workload can stay hot. The name pool
-can save space only when equal coordinates occur under different
-parents. To distinguish these effects, we count the five most
-visited slots with their parents, then count distinct pairs with
-the parent removed.
-
-\begin{table}[t]
-\caption{Layout reuse, sorted by increasing array bytes per slot.
-\emph{Derived.} The pair count ignores the parent. Top five is the percentage
-of visits to the five most visited slots. \emph{Measured.} The final
-three columns give key bytes per slot in the replay store.}
-\label{tab:population}
-\centering
-\footnotesize
-\setlength{\tabcolsep}{2.65pt}
-\begin{tabular}{@{}lrrrrrr@{}}
-\toprule
-Program & Slots & Pairs & Top five & Packed & Array & Text\\
-\midrule
-\PopulationRows
-\bottomrule
-\end{tabular}
-\end{table}
-
-GCD is the sharpest example. The top five slots receive
-42.1\% of visits, yet its 30 slots have 30 distinct coordinates.
-In Increment, 46 slots reduce to 32 distinct pairs
-(Table~\ref{tab:population}). Even there, the replay needs 130.8
-key bytes per array slot against 100.2 for a packed word. These
-figures exclude the parents and the application's value memory.
-The synthetic experiment in \S\ref{sec:space} holds the number
-of parents fixed to isolate the effect of repeated names.
-
 \begin{table}[t]
 \caption{\meas{} Replayed lookup time in nanoseconds, sorted by
 ascending Queens median. The two methods marked \emph{at call}
@@ -128,33 +93,10 @@ the used range as a string. Neither string method invokes the
 strict path parser. The remaining rows in Table~\ref{tab:replay}
 use prepared inputs, defined in \S\ref{sec:grid}.
 
-\begin{table*}[t]
-\caption{\derived{} Construction and lookup time divided by array construction and lookup time on the same trace and trial. Groups are sorted by descending median decimal-loop ratio. Values above one favor the array.}
-\label{tab:paired}
-\centering
-\small
-\setlength{\tabcolsep}{7pt}
-\begin{tabular}{@{}lrrr@{\hspace{17pt}}rrr@{\hspace{17pt}}rrr@{}}
-\toprule
-& \multicolumn{3}{c}{Decimal loop / array} & \multicolumn{3}{c}{\key{snprintf} / array} & \multicolumn{3}{c}{Packed word / array} \\
-\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
-Program & Median & $Q_1$ & $Q_3$ & Median & $Q_1$ & $Q_3$ & Median & $Q_1$ & $Q_3$\\
-\midrule
-\multicolumn{10}{@{}l}{\emph{Primary run, logical processor 2}}\\
-\PairedRows
-\midrule
-\multicolumn{10}{@{}l}{\emph{Second run, logical processor 6}}\\
-\ReplicationRows
-\bottomrule
-\end{tabular}
-\end{table*}
-
-Across the four programs, median array lookups at the call site
-take \ArrayRange{}\,ns. The packed version takes
-\PackRange{}\,ns. Decimal conversion takes \DecimalRange{}\,ns
-including lookup, while the library formatter takes
-\FormatRange{}\,ns. Using only the formatter would attribute much
-of its cost to the choice of a string key. Table~\ref{tab:paired}
-also shows the small difference between two interpretations of
-the same local bytes. The packed variant needs an external rule
-to recover the two signed fields from a listed name.
+Across the four programs, building a local array and looking it
+up takes \ArrayRange{}\,ns. Packing takes \PackRange{}\,ns.
+The decimal loop takes \DecimalRange{}\,ns including lookup,
+while the library formatter takes \FormatRange{}\,ns. Much of
+the latter cost is specific to the formatter. Both the packed
+word and the array use the same eight input bytes. The former
+requires an external rule to recover the two signed fields.

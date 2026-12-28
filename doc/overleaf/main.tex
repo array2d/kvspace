@@ -1,4 +1,4 @@
-\documentclass[sigplan,10pt,nonacm]{acmart}
+\documentclass[sigplan,10pt,nonacm,balance=false]{acmart}
 \settopmatter{printfolios=true,printccs=false,printacmref=false}
 \setcopyright{none}
 \citestyle{acmnumeric}
@@ -20,17 +20,35 @@
 \newcommand{\derived}{\emph{Derived.}}
 \input{sections/results}
 \begin{document}
-\title[Typed Coordinates in KVSpace]{Typed Coordinates in a Shared-Memory Namespace}
-\subtitle{From Directory Enumeration to Anchored Lookup in KVSpace}
+\title[Typed-Path Addressing and Allocation]{KVSpace: Typed-Path Addressing and Allocation for Shared Memory}
 \author{miaobyte}
 \renewcommand{\shortauthors}{miaobyte}
 \begin{abstract}
-An interpreter looks up coordinates it knows, while an inspector in another process may first need to discover which coordinates exist.
-KVSpace pairs a checked directory anchor with a fixed-length array descriptor that either process can construct or obtain by enumeration, exposing the element type and count directly.
-Replaying \TotalVisits{} lookups from four KVLang programs on one host, we measure median costs of \ArrayRange{}\,ns for a locally constructed array, \DecimalRange{}\,ns for decimal conversion and lookup, and \PackRange{}\,ns for a packed word.
-For 65,536 bindings with small coordinates, a second process lists the keys, selects one quarter by column and reads their values in a median 19.93\,ns per listed binding with arrays, 26.92 with FoundationDB tuple encoding and 18.48 with packed words inside the same store.
+Data should remain usable independently of the program that
+created them. As large language models make it practical to
+generate a program for a single task, the same data can outlive
+many such programs. We propose keeping reusable data in a shared
+memory plane. Users organize directories. Programs compute over
+named inputs and publish named outputs for later programs.
+KVSpace binds each allocation to a path of typed components and
+exposes those components through directory enumeration.
+A \key{langtype} attribute describes the value.
+
+In a local experiment, two independently generated programs
+computed warehouse valuations after the inventory writer exited.
+The same downstream program consumed either result without a
+producer-specific adapter. A type mismatch exposed a missing
+check in the generated reader. Across an inventory and a scene,
+a tree, a flat index and a packed record expose all 19 fields.
+Two subtree queries examine seven fields in the tree and nineteen
+in each layout without a prefix index.
+In a separate two-process benchmark with 32 known names, reusing
+parent anchors reduces median time per create--read--delete cycle
+from 48.9 to 28.9\,\(\mu\)s. Large directory scans can also stall
+unrelated writers. We identify the publication rules a reader still
+needs in five applications.
 \end{abstract}
-\keywords{typed array keys, shared memory, directory enumeration, relative lookup, language runtimes}
+\keywords{shared memory, typed paths, allocation, data independence, program composition}
 \setlength{\emergencystretch}{1.5em}
 \maketitle
 \raggedbottom
@@ -45,7 +63,8 @@ For 65,536 bindings with small coordinates, a second process lists the keys, sel
 \input{sections/09-case-study}
 \input{sections/10-related}
 \input{sections/11-conclusion}
-\begin{thebibliography}{16}
+\clearpage
+\begin{thebibliography}{26}
 \raggedright
 \bibitem{kvlang}
 Array2D. \href{https://github.com/array2d/kvlang/tree/86002b4bb0c9240dc2f0468f97890238766db479}{\emph{KVLang layout, runtime and workloads}}.
@@ -60,7 +79,7 @@ Revision \key{8d634fb}. See
 \href{https://github.com/array2d/kvspace/blob/8d634fb14c7f10d37596bcd8fb0cd34f22ae1795/tests/shm/test_key_lookup.c}{directory tests}.
 \bibitem{nested}
 Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/v0.2.1}{\emph{Nested Slot Boxes v0.2.1}}.
-Shared-memory allocation interface.
+Shared-memory allocator used for XValue storage, including offset-based allocation and release.
 \bibitem{libart}
 Armon Dadgar and contributors. \href{https://github.com/armon/libart/tree/301046804af165269e37da6725f5a4aec9ecc881}{\emph{libart}}. Revision \key{3010468}.
 \bibitem{ets}
@@ -71,7 +90,7 @@ FoundationDB contributors.
 \href{https://github.com/apple/foundationdb/blob/main/design/tuple.md}{\emph{Tuple layer typecodes}}.
 \href{https://pypi.org/project/foundationdb/8.0.1/}{\emph{Python tuple layer, release 8.0.1}}.
 \bibitem{boost}
-Ion Gazta\~naga. \href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/offset_ptr.html}{\emph{Mapping Address Independent Pointer: offset\_ptr}}. Boost.Interprocess 1.86.
+Ion Gazta\~naga. \href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/offset_ptr.html}{\emph{Mapping Address Independent Pointer: offset\_ptr}} and \href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/managed_memory_segments.html}{\emph{Managed Memory Segments}}. Boost.Interprocess 1.86.
 \bibitem{art}
 Viktor Leis, Alfons Kemper, and Thomas Neumann. 2013.
 \href{https://doi.org/10.1109/ICDE.2013.6544812}{The Adaptive Radix Tree: ARTful Indexing for Main-Memory Databases}.
@@ -83,6 +102,7 @@ Revision \key{e355176}.
 Linux kernel contributors. \href{https://docs.kernel.org/filesystems/path-lookup.html}{\emph{Pathname lookup}}. Linux kernel documentation.
 \bibitem{relative}
 Linux man-pages project. \href{https://man7.org/linux/man-pages/man2/openat.2.html}{\emph{openat(2)}}. Rationale for directory file descriptors.
+\newpage
 \bibitem{masstree}
 Yandong Mao, Eddie Kohler, and Robert Morris. 2012.
 \href{https://doi.org/10.1145/2168836.2168855}{Cache Craftiness for Fast Multicore Key-Value Storage}.
@@ -92,5 +112,27 @@ SQLite project. \href{https://www.sqlite.org/stricttables.html}{\emph{STRICT tab
 \href{https://www.sqlite.org/datatype3.html}{\emph{Datatypes in SQLite}}.
 \bibitem{tarantool}
 Tarantool contributors. \href{https://www.tarantool.io/en/doc/latest/reference/reference_lua/box_space/create_index/}{\emph{Creating indexes}}. See scalar and multipart keys in memtx.
+\bibitem{mds}
+Hewlett Packard Labs. \href{https://github.com/HewlettPackard/mds/blob/1883702cbe11ae9866a486a938ffe306dda67fbe/cpp-api/include/managed_namespace.h}{\emph{Managed Data Structures, C++ namespace interface}}. Revision \key{1883702}. See lookup and rebinding.
+\bibitem{twizzler}
+Daniel Bittman et al. 2020. \href{https://www.usenix.org/conference/atc20/presentation/bittman}{Twizzler: a Data-Centric OS for Non-Volatile Memory}. In \emph{USENIX Annual Technical Conference}.
+\bibitem{vineyard}
+Wenyuan Yu, Tao He, Lei Wang, Ke Meng, Ye Cao, Diwen Zhu, Sanhong Li, and Jingren Zhou. 2023. \href{https://doi.org/10.1145/3589780}{Vineyard: Optimizing Data Sharing in Data-Intensive Analytics}. \emph{Proceedings of the ACM on Management of Data} 1, 2, Article 200.
+\bibitem{yotta}
+YottaDB. \href{https://docs.yottadb.com/ProgrammersGuide/langfeat.html}{\emph{Programmer's Guide}}. See global variables and the \href{https://docs.yottadb.com/ProgrammersGuide/functions.html}{order function}.
+\bibitem{sindarin}
+Thomas Dupriez et al. 2019. \href{https://doi.org/10.1145/3359619.3359745}{Sindarin: A Versatile Scripting API for the Pharo Debugger}. In \emph{Dynamic Languages Symposium}.
+\bibitem{applications}
+Array2D. Source snapshots for the application study.
+\href{https://github.com/array2d/canopy/blob/2efcbf74ebb3a2c3abe941f66ca2882393b34d34/memory.py}{Canopy \key{2efcbf7}},
+\href{https://github.com/array2d/deepx-infer/blob/12dc2fa1917b041201370f8a0422f1580a8b760c/src/storage/session.rs}{deepx-infer \key{12dc2fa}},
+\href{https://github.com/array2d/kernelagent/blob/641ec84cc1cda67f86fec921ebd65246f7163181/kernelagent/memory/workbench.py}{KernelAgent \key{641ec84}},
+\href{https://github.com/array2d/kvlang/blob/b7361f0f6b2b85483f0605ace186e17e94490e8e/runtimec3/src/rwfunc.c}{KVLang \key{b7361f0f}} and
+\href{https://github.com/array2d/kvtorch/blob/58dd216ffd79b3f4ef6efaab35b0635c3cdaf88c/tests/host.py}{KVTorch \key{58dd216}}.
+\bibitem{codd}
+E. F. Codd. 1970. \href{https://doi.org/10.1145/362384.362685}{A Relational Model of Data for Large Shared Data Banks}. \emph{Communications of the ACM} 13, 6, 377--387.
+\bibitem{linda}
+David Gelernter. 1985. Generative Communication in Linda.
+\emph{ACM Transactions on Programming Languages and Systems} 7, 1, 80--112.
 \end{thebibliography}
 \end{document}

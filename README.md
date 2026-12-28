@@ -1,6 +1,6 @@
 # KVSpace
 
-**KVSpace is a `malloc`-style shared memory allocator with key lookup.** Processes on one host can access a value in place by full key or by anchor and subkey.
+**KVSpace allocates shared memory at typed paths.** Processes on one host can access a value in place by full key or by anchor and subkey.
 
 Load model weights once. A separate inspector can open layer 3 without importing the model, rereading a checkpoint or copying the tensor.
 
@@ -11,18 +11,20 @@ Open `kvspace` as in the [example](tutorial/1-shared-weights/main.py). Allocate 
 ```python
 import struct
 
-kvspace.make_index("/model/layers/")
+for directory in ("/", "/model/", "/model/layers/", "/model/layers/@uint32:3/"):
+    kvspace.allocate(directory, 0, {1: b"index"})
 layers = kvspace.anchor_of("/model/layers/")
 weight = kvspace.allocate("@uint32:3/weight", 16, {1: b"[4]float32"}, anchor=layers)
 struct.pack_into("<4f", weight.body, 0, 1, 2, 3, 4)
 
 view = kvspace.xvalue("/model/layers/@uint32:3/weight")
 assert view.offset == weight.offset
+assert view.get_attr(1) == b"[4]float32"
 assert struct.unpack_from("<f", view.body, 4)[0] == 2
 ```
 
 - **Typed keys** map paths to offsets. The integer `@uint32:3` and the string `3` are distinct keys. Reuse `layers` to skip the shared prefix on later lookups.
-- **Typed values** pair a body with attributes. Here, attribute `1` describes the 16 bytes as four float32 values. Each process adds the same offset to its own mapping base.
+- **Typed values** pair a body with attributes. Attribute `1`, named `langtype`, describes these 16 bytes as four float32 values. Each process adds the same offset to its own mapping base.
 
 Combine integer indices, named fields, scalars and tensors to store configuration, weights and optimizer state in one tree.
 
@@ -101,6 +103,25 @@ The producer publishes a sequence number after filling the batch. It waits for t
 ```sh
 PYTHONPATH=bindings/py python3 tutorial/2-process-sync/test_watch.py -v
 ```
+
+## Inspect a scene or an inventory table
+
+The [scene graph](tutorial/3-scene-graph/main.py) stores translations and local sphere radii. A child process follows the hierarchy, reads sphere centers from `[3]int32` keys and publishes two world-space bounds. The [inventory table](tutorial/4-database-table/main.py) uses one `[2]uint32` segment per warehouse and product pair. The child updates one quantity. After the parent recreates the same path, a lookup through the old row anchor fails with `ESTALE`.
+
+```sh
+PYTHONPATH=bindings/py python3 tutorial/3-scene-graph/main.py
+PYTHONPATH=bindings/py python3 tutorial/4-database-table/main.py
+PYTHONPATH=bindings/py python3 benchmark/typed_path_transparency.py
+```
+
+Both examples and every comparison layout require a nonempty `langtype` at XValue attribute tag 1. The writers explicitly initialize the root and directories with `index`, use `[]char/utf8` for text and put numeric values directly in little-endian bodies. Path types identify a binding. Its `langtype` describes the bytes in that binding. The low-level allocator leaves attribute selection to its caller. Initialize a fresh space before publishing it to readers.
+
+The [measurement](benchmark/typed_path_transparency.py) compares the tree with one reversible key per field in a flat directory and a packed binary record carrying every path, type and body. A fresh interpreter receives only the address and layout. It reports its fields and physical offsets to the writer for verification. Another process gets a prefix and enumerates matching fields without a previous scan.
+
+- `recovered` counts input leaves with exact names, types and body bytes. Duplicate or extra fields fail the run.
+- `independent` counts fields with their own XValue. `direct` also requires a lookup at the original typed path. Flat keys support independent lookups after encoding.
+- `selected` and `visited` count matches and examined logical leaves for one prefix query. The two controls have no extra prefix index.
+- `bindings` and `wire_bytes` count physical XValues and their combined lengths, including the root and directories. Packed paths occupy body bytes. Key memory, allocator rounding and process memory are outside this measure.
 
 ## Inference and training
 

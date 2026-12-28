@@ -1,27 +1,31 @@
 \section{Conclusion}
 
-KVSpace lets a process that discovers a coordinate use the same
-lookup as one that constructs it. The anchor identifies the
-parent, the array describes the component, and the binding kind
-selects a leaf or directory. This division lets a reader inspect
-the element type and count without a private packing convention.
-In large directories the array costs less than a tuple encoding
-even for readers that never inspect a field. Packed words also
-support direct reuse and give the shortest frames with a shared
-layout. A row directory remains useful
-when readers enumerate one row at a time. An anchor saves repeated
-traversals, but callers must still coordinate updates across
-enumeration and lookup. Continuous large listings can delay
-unrelated writers.
+A user can keep an inventory and replace the programs that
+compute over it. This is the motivation for a shared memory plane.
+In our experiment the creator exited, two alternative computations
+published valuations, and one unchanged program read either
+result. The shared contract included paths, types, units and a
+publication boundary. Even a numerically correct report could
+violate that contract by accepting the wrong type.
+
+KVSpace puts those names on the allocations themselves. A reader
+can discover a row, reuse its directory anchor and access an
+individual body. Large scans can delay unrelated writers. The
+open question is how often new consumers can reuse those names
+correctly and at what workload the benefit outweighs the cost of
+maintaining the tree.
 
 \paragraph{Artifact availability.}
-The benchmark sources, checked traces, raw measurements, build
-commands and table generator are pinned at revision
-\key{8d634fb}~\cite{artifact}. The library and language sources
-have independent revision pins~\cite{kvspace,kvlang}.
+The local draft adds two Python tutorials and
+\path{benchmark/typed_path_transparency.py} to the source tree
+based on \key{513f19a}. The earlier timing drivers, checked traces,
+raw measurements and table generator are pinned separately at
+\key{8d634fb}~\cite{artifact}. The corresponding library and language
+revisions are listed in~\cite{kvspace,kvlang}.
 
 \paragraph{Use of artificial intelligence.}
-OpenAI Codex assisted with experiment design, benchmark code,
+OpenAI Codex generated the three composition programs and
+assisted with experiment design, benchmark code,
 test execution, data analysis and manuscript preparation. The
 reported measurements come from executed programs. The artifact
 retains the integer totals and trial schedule for verification.
