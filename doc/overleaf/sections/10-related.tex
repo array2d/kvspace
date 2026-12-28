@@ -1,55 +1,67 @@
 \section{Related work}
 \label{sec:related}
 
+\paragraph{Data independence.}
+Codd argued for separating access to shared data from changes in
+its internal representation~\cite{codd}. Linda lets processes
+produce and consume tuples without naming one another~\cite{linda}.
+Our narrower concern is a mutable allocation that a later program
+can discover and use in place after its creator exits. Directory
+names survive process replacement. Clients that interpret the body
+directly still depend on the declared binary representation.
+
+\paragraph{Naming shared allocations.}
+Hewlett Packard Labs' Managed Data Structures is a close precedent.
+Its hierarchical namespaces provide relative lookup and typed
+bindings across processes~\cite{mds}. A caller names a member
+with a string and specifies an expected value type. In KVSpace
+the component type itself participates in choosing the member.
+The string \key{3} and the integer three can each name a different
+matrix of the same value type. YottaDB supports shared subscripted
+variables and sibling iteration~\cite{yotta}. The distinction of
+interest here is between following the current name and testing
+whether a previously selected directory is still bound.
+
+Twizzler explores object-relative addressing and late binding of
+names~\cite{twizzler}. Vineyard exposes composite data through
+typed objects and named members~\cite{vineyard}. KVSpace focuses
+on mutable bindings, which makes deletion and reuse observable
+even within a single mapped region. An inspector need not use
+the execution representation. Pharo's Sindarin interface exposes
+frames and variables to debugger scripts~\cite{sindarin}, motivating
+the on-demand view in our proposed comparison.
+
 \paragraph{Names and relative lookup.}
-The Linux pathname cache associates a parent and a component
-name with a directory entry. A file descriptor for a directory
-can serve as the starting point for a relative operation such
-as \key{openat}~\cite{dcache,relative}. This distinction matters
-when describing a KVSpace anchor. Its role resembles a reusable
-starting point. An inode describes a filesystem object, and an
-open descriptor can keep an object referenced. A KVSpace anchor
-neither keeps a binding alive nor grants access rights. The
-epoch check detects a stale directory in the same live store.
-Boost.Interprocess documents how relative pointers survive
-different mapping addresses~\cite{boost}. KVSpace instead uses
-offsets relative to a region base, with validity managed
-separately from address translation.
+Linux caches names under parents and supports relative lookup
+through a directory descriptor~\cite{dcache,relative}. A KVSpace
+anchor checks directory identity without retaining the object
+or granting access. Boost.Interprocess supports named allocation,
+iteration and segment-relative handles~\cite{boost}. A managed
+map per directory with a generation check would provide a useful
+alternative implementation.
 
 \paragraph{Tuples and native keys.}
-The FoundationDB tuple layer encodes typed fields into ordered
-bytes and can recover them~\cite{foundation}. ETS supports native
-term keys, and Tarantool and SQLite support composite indexes
-\cite{ets,tarantool,sqlite}. A directory could pair a tuple with
-a binding kind and offer the same round trip as KVSpace. Our
-design specializes this interface for homogeneous coordinates.
-The directory exposes element type and count alongside the
-binding kind, and the reader supplies the parent through a
-checked anchor. The wrapped control in Table~\ref{tab:discover}
-uses our binary format. Table~\ref{tab:members} uses FoundationDB
-tuple bytes inside KVSpace. It measures neither a FoundationDB
-server nor the cost of running its Python decoder.
+FoundationDB's tuple layer preserves typed fields in ordered
+bytes~\cite{foundation}. ETS supports term keys. Tarantool and
+SQLite have composite indexes~\cite{ets,tarantool,sqlite}.
+A directory could combine tuples with a binding kind. KVSpace
+specializes this interface for homogeneous coordinates. Our
+comparison in Table~\ref{tab:members} times tuple bytes inside
+KVSpace and excludes both a server and Python decoding.
 
 \paragraph{In-memory indexes.}
-The adaptive radix tree reduces space for sparse branches by
-selecting node layouts according to fanout~\cite{art}. KVSpace
-applies this idea to interning, leaving parent-local lookup to
-sibling chains and hash buckets. Masstree divides variable-length
-keys into fixed-size slices and uses optimistic reads in a
-concurrent ordered index~\cite{masstree}. A slice boundary need
-not correspond to an application directory. Our byte-key controls
-use libart and libcuckoo, while the grid experiment makes the
-effects of changing a directory boundary explicit.
+KVSpace uses an adaptive radix tree~\cite{art} for interning.
+Masstree divides names into fixed-size slices~\cite{masstree}.
+KVSpace lets applications choose a directory boundary at a
+component, exposing that choice through enumeration.
 
 \section{Limitations}
 \label{sec:limits}
 
 \paragraph{Scope of replication.}
-All measurements come from one host. Changing processor placement
-tests sensitivity to that choice on the same machine. The results
-exclude preliminary batches. The artifact records the run selection
-and validation checks~\cite{artifact}. Independent hardware
-replication remains necessary.
+All timings come from one host with two processor placements.
+Local structural checks leave hardware replication open. The
+artifact records run selection and validation~\cite{artifact}.
 
 \paragraph{Workload and comparison boundaries.}
 The four programs are shipped examples with checked answers.

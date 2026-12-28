@@ -1,7 +1,228 @@
-\section{Experimental method}
+\section{Can a new program reuse existing data?}
+\label{sec:transparency}
+
+A printed tree can reveal names while hiding an application's
+allocation boundaries. Conversely a flat catalog can expose every
+field to a reader with the right decoder. We test both cases by
+changing the organization of the same data inside KVSpace.
+
+\subsection{A reader with a public decoder}
+
+Before inspection the producer records a set $F$ of intended input
+leaves. An entry specifies a strict path, a \key{langtype} and
+the exact body bytes. These come from the producer's input. The
+reader receives the store address and the public layout convention.
+It opens the store in a fresh interpreter and gets no field list,
+application code, pointers or saved offsets from the writer.
+The writer waits until the reader exits. We score four counts
+against the same denominator $|F|$.
+\begin{description}
+\item[Discovered.] The reader returns an exact logical path,
+including every segment type and binding kind. We check for missing,
+duplicate and extra names separately.
+\item[Recovered.] The name, declared value type and body bytes
+all match. The reader checks scalar widths, vector lengths and
+text encoding. A missing or unknown type fails the check. Units and axis meanings remain application knowledge.
+\item[Separate.] A recovered field is the only logical field in its
+physical value allocation. We group fields by observed offset.
+\item[Direct.] The original logical path resolves unchanged to
+that field's own XValue, with matching type, bytes and offset.
+This measures interface compatibility. An encoded key can still
+support a point lookup.
+\end{description}
+
+The writer checks every reported physical offset and record size
+against its own mapping. In a separate process we supply a query
+prefix and count logical leaf entries examined to find the required
+set. This second task has no cached results from the first.
+The counts exclude directory visits and do not estimate bytes
+transferred or elapsed time.
+
+\paragraph{Three layouts.}
+The tree uses typed components and explicit directories. The flat
+control uses a reversible URL-safe Base64 encoding of each complete
+binary path as one string under the root. Each leaf retains its
+own allocation. The packed control uses one \key{/records}
+allocation with \key{langtype} equal to \key{[]uint8}. Each packed field
+starts with three little-endian lengths (16, 16 and 32 bits), the
+binary path, the original language type and the body. Thus the
+reader has all names and types in every layout. The controls scan
+the flat directory or unpack the record to answer the prefix query.
+Neither maintains a secondary prefix index. A sorted catalog or
+an auxiliary index could reduce this work.
+
+\begin{table}[t]
+\caption{\meas{} Independent readers on two fixed inputs. Within
+each input, rows are ordered by increasing leaves examined, then
+by layout name. Own counts separate allocations, Direct counts
+unchanged path hits, and Scan counts leaves examined for the query.
+Bytes sum XValue lengths, including the root.}
+\label{tab:transparency}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.7pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Layout & Recovered & Own & Direct & Scan & Bytes\\
+\midrule
+\multicolumn{6}{@{}l}{\emph{Inventory, 9 fields, query returns 3}}\\
+Tree   & 9 & 9 & 9 & 3 & 413\\
+Flat   & 9 & 9 & 0 & 9 & 317\\
+Packed & 9 & 0 & 0 & 9 & 511\\
+\midrule
+\multicolumn{6}{@{}l}{\emph{Scene, 10 fields, query returns 4}}\\
+Tree   & 10 & 10 & 10 & 4 & 621\\
+Flat   & 10 & 10 & 0 & 10 & 357\\
+Packed & 10 &  0 & 0 & 10 & 772\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Inventory.}
+Three rows have a two-element unsigned 32-bit key and columns for
+name, quantity and price in cents. The query selects all columns
+of row $(7,17)$. In a separate functional test a child process
+decrements one quantity in place. Warehouse 7's inventory value
+falls from 775 to 650 cents while warehouse 9 stays at 250.
+The writer deletes the row and recreates the same quantity path.
+The old row anchor fails with \key{ESTALE} even though the new
+quantity resolves. This exercise assumes exclusive access during
+the sale and provides no transaction protocol.
+
+\paragraph{Scene.}
+The chassis, elbow and gripper form a chain. Each has a translation
+and a directory of spheres keyed by triples of signed integers.
+The query selects the four chassis spheres. A separate traversal
+composes translations, reads seven radii and computes world bounds
+from $(7.5,18.5,0)$ to $(13.25,22.75,3.75)$. The input field set
+excludes the two computed vectors and empty directories.
+
+\paragraph{What the counts establish.}
+All six runs recover every input field without extras or duplicates
+(Table~\ref{tab:transparency}). The tree buys locality of
+enumeration at the cost of explicit directories. Both indexes
+provide separate allocations. The packed layout can expose slices
+of its value with a decoder. Its paths contribute to the recorded
+value bytes, whereas index keys reside outside that accounting.
+The table excludes allocator rounding and key memory and cannot
+rank total footprint. The inputs contain 53 and 64 payload bytes.
+These deterministic checks used Python 3.9.6 and a local build of
+KVSpace \key{513f19a} on an Arm-based Mac.
+
+\subsection{Computing after the data creator exits}
+
+We gave two independent code-generation sessions the same task
+and directory contract. Each could consult the public Python
+binding. We withheld the inventory writer, data and the other
+implementation. A third session received only the contract for
+a valuation directory and a task to report the total and the
+warehouse with the largest valuation, breaking ties by smaller
+identifier. All three generated Python programs. The contract
+specified types, units, key order and output paths. This tests
+composition given a schema. Inferring the schema is a separate task.
+
+For each input the writer populated the inventory and exited.
+A valuation program then read the rows, wrote a \key{uint64}
+amount in cents under \key{/valuation/} for each warehouse and
+exited. The report program read that directory and wrote two
+typed values under \key{/report/}. Each process opened the same
+store by address. The programs were generated before execution. Successful exit ordered the stages. We cleared
+only the two derived directories and repeated the calculation with
+the other valuation program and the unchanged report program.
+
+\meas{} Both chains produced the expected totals of 1,025, 1,550
+and 8,589,935,367 cents and chose warehouses 7, 7 and 9 on the
+original, tied and large-price inputs. Inventory paths, offsets
+and record bytes matched before and after each chain. The
+harness supplied the store address to the consumers. No application
+payload passed through it between stages.
+
+\paragraph{A plausible answer with the wrong type.}
+We changed a valuation's language type from \key{uint64} to \key{int64},
+keeping the eight body bytes intact. The generated report checked
+only that a type was present and returned the plausible total
+1,025. Requiring equality with \key{uint64} rejected the input
+before a report appeared. The corrected reader also passed all
+six positive cases on replay. The small exercise
+establishes feasibility and exposes a failure mode. It gives no
+estimate of model reliability or advantage over other stores.
+
+\subsection{When a recovered value is the wrong answer}
+
+A type says how to read an object. To choose the current object
+a client may need an application rule. We examined five source
+snapshots~\cite{applications}. We ran the two event examples
+locally. The other three cases below define proposed tests.
+
+\paragraph{Event records.}
+We invoked each writer once in a temporary store and reopened it
+with the same local KVSpace build. KernelAgent's first event has
+a separate \key{/events/@int64:0/action} value holding
+\key{started}. Canopy's \key{/events/@int64:1} holds a complete
+event. Looking up its action as a child fails. Decoding the event
+as JSON yields \key{created}. Both inspected XValues advertise
+\key{string/utf8}. The examples use different events and establish
+a difference in granularity. A fair cost comparison would replay
+the same stream and verify the event sequence and reconstructed
+state under each publication protocol.
+
+\paragraph{Function calls.}
+KVLang can rebind parameters and release locals during a self
+tail call. A still-valid frame directory can describe a new
+invocation. At a safe point we would compare parameters and live
+locals with an independent call trace, including the invocation
+number, across ordinary returns and tail calls. The historical
+trace in \S\ref{sec:runtime} covers definition lookups only.
+
+\paragraph{Training.}
+KVTorch's first published step selects slot 1. The first moment
+of the weight matrix is a \key{[16,11]float32} value occupying
+704 body bytes. Both slots can contain well-typed matrices.
+A reader must acquire the publication sequence and protect the
+selected slot. The test would interrupt an update after writing a
+sentinel into the next slot and require the previous published
+state, with no sentinel accepted.
+
+\paragraph{Inference.}
+In the deepx-infer test with 129 tokens the second cache page has
+type \key{[2,128,128]float32}. The allocation holds 131,072 body
+bytes. Only the first row in each layer belongs to the committed
+tail, totaling 1,024 valid bytes. We would inspect under the session
+lock before and after commit, check the ready marker and accepted
+token count, and compare exactly those rows with the reference.
+
+\paragraph{Testing new consumers.}
+Freeze the producer and a directory contract, then reveal new
+tasks one at a time. Count a task as a first-attempt success only if the program
+produces correct answers on unseen inputs, rejects invalid types
+and stale data, and requires no changes to prior programs or new
+exports. The producer stays offline. Under this criterion the
+original report program fails. Give a shared file, a database and a mapped layout
+with a public catalog the same information. Measure required
+adapter edits, bytes copied and time to the first correct result.
+A high discovery score alone cannot answer this question.
+
+\paragraph{A decision experiment.}
+For each workload, first give an independent reader the public
+layout and types, then the same publication rules as the producer.
+Score the entire task against a producer trace, recording stale
+selections separately. Compare a resident tree, a flat typed
+catalog with a prefix index, a map per directory, and direct slots
+with an on-demand inspection view. Charge all designs for building,
+maintaining and synchronizing their views. Vary inspections from
+zero to one per operation, reporting end-to-end time, writer pauses
+and peak memory. If the tree adds $\Delta E$ per operation and
+saves $\Delta I>0$ per inspection, a linear model predicts a
+crossover at $\Delta E/\Delta I$ inspections per operation. A
+held-out workload tests that prediction. Contention can invalidate
+the model. The following timings isolate several costs and leave
+the application crossover open.
+
+\section{Measuring the cost of named access}
 \label{sec:method}
 
-We use the unmodified KVSpace v0.3.46 library, revision
+The timing experiments in this and the next three sections use
+the unmodified KVSpace v0.3.46 library, revision
 \key{33a8f0c}, with test hooks disabled~\cite{kvspace}. The
 artifact~\cite{artifact} provides drivers, exact commands,
 per-trial totals, coordinate traces and a table generator. Captions distinguish observations
@@ -9,6 +230,12 @@ per-trial totals, coordinate traces and a table generator. Captions distinguish 
 (\emph{Derived}). Implementation constants and protocols follow the
 cited release or artifact. Unless specified otherwise, times are
 medians of trial means, with smaller values preferable.
+
+The archived key benchmarks use small identifier bodies.
+Their synthetic allocations omit language attributes. We retain
+them to isolate index mechanisms and exclude them from the
+typed-value study above. They cannot establish the complete
+cost of publishing and reading a typed application value.
 
 \paragraph{Machine and runs.}
 We used one Intel Core i9-9900KF host with eight physical cores,
@@ -26,7 +253,7 @@ the machine or fix clock frequency.
 \paragraph{Schedule.}
 For each size $N$ and trial $j=1,\ldots,17$, we seed the Python
 generator with $127533+100000j+N$. The point workloads shuffle
-the $N$ ordinals once and repeats that permutation to 262,144
+the $N$ ordinals once and repeat that permutation to 262,144
 lookups. All implementations receive the same order. We shuffle
 configuration order with the same generator. Program traces retain
 their observed visit order. Each timed configuration runs in a

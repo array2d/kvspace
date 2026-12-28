@@ -63,34 +63,10 @@ also load the parent and the expected offset. Packing only the
 prepared array payloads densely reduces the median to 124.6\,ns.
 Precomputation changes the memory accesses in the timed loop.
 
-\begin{table}[t]
-\caption{\meas{} Input layout at 65,536 pairs in nanoseconds.
-Rows follow ascending primary median. The second run changes the
-driver core and repeats the full schedule.}
-\label{tab:layout}
-\centering
-\footnotesize
-\setlength{\tabcolsep}{2.4pt}
-\begin{tabular}{@{}lrrrrrr@{}}
-\toprule
-& \multicolumn{3}{c}{Processor 2} & \multicolumn{3}{c}{Processor 6}\\
-\cmidrule(lr){2-4}\cmidrule(lr){5-7}
-Input & Median & $Q_1$ & $Q_3$ & Median & $Q_1$ & $Q_3$ \\
-\midrule
-\SensitivityRows
-\bottomrule
-\end{tabular}
-\end{table}
-
-A decimal loop at the call site and a prepared dense array give
-nearly equal medians, and their order reverses in the second run
-(Table~\ref{tab:layout}). Their quartile intervals overlap on both
-cores. Comparing the same construction policy gives a clearer
-result. The local array takes 94.9 versus 125.6\,ns on processor 2
-and 97.1 versus 127.7\,ns on processor 6. A packed local word is
-faster on both. We did not collect cache counters, so these
-experiments establish sensitivity to layout without identifying
-a particular cache as its cause.
+The local array and decimal loop take 94.9 and 125.6\,ns on
+processor 2 and 97.1 and 127.7\,ns on processor 6. A packed
+local word is faster on both. We lack cache counters to identify
+which accesses cause this sensitivity.
 
 \subsection{How do other in-memory indexes compare?}
 \label{sec:systems}
@@ -116,53 +92,30 @@ Index & 32 & 4,096 & 65,536 & $Q_1$ & $Q_3$ & 32 & 4,096 & 65,536 & $Q_1$ & $Q_3
 \end{tabular}
 \end{table*}
 
-We also test a mixed directory. For each successive pair of
-ordinals we insert a ten-digit decimal string and the matching
-unsigned integer, starting at one billion. Correctness requires
-two results for the same digits. The grid requires both signed
-fields. These are the common point operations. We do not ask the
-other systems to implement anchors, the binding distinction or
-interprocess value access.
+The mixed directory alternates ten-digit strings and unsigned
+integers with the same digits, starting at one billion. The grid
+uses integer pairs. Table~\ref{tab:systems} measures local point
+operations shared by the indexes. It excludes anchors and sharing
+as requirements for the other systems.
 
-\paragraph{Typed interfaces.}
-Erlang Term Storage (ETS) 24.2.1 uses a public hash set, a
-single scheduler, integer or binary keys for the mixed case and
-a two-integer tuple for the grid~\cite{ets}. Tarantool 2.6.0
-uses the in-memory memtx engine with a temporary space and
-no write-ahead log. We exercise hash and tree indexes using a
-scalar or two integer parts, warming the embedded Lua loop with
-at least 4,096 lookups~\cite{tarantool}. SQLite 3.37.2 uses
-an in-memory strict table without row identifiers. It binds an
-\key{ANY} primary key or a composite integer key, steps a prepared
-statement, reads the result and resets the statement~\cite{sqlite}.
-KVSpace receives prepared descriptors with dense payloads and
-a parent anchor. All tests use local interfaces.
+Erlang Term Storage (ETS) 24.2.1 uses a public hash set, one
+scheduler and native integer, binary or tuple keys~\cite{ets}.
+Tarantool 2.6.0 uses temporary memtx hash and tree indexes
+with scalar or composite keys in a warmed Lua loop~\cite{tarantool}.
+SQLite 3.37.2 uses a prepared query on an in-memory strict table
+without row identifiers and an \key{ANY} or composite integer
+primary key~\cite{sqlite}. The mixed tests avoid comparisons such
+as integer versus floating-point three, for which equality varies.
+KVSpace receives dense descriptors and a parent anchor.
 
-These systems agree on the tested keys but differ elsewhere.
-A separate probe inserts the binary spelling of three, integer
-three, floating-point three, the Boolean true and integer one as
-five distinct keys in an ETS set. The two Tarantool indexes match
-a double-precision three to the stored integer three. SQLite's
-numeric comparison also matches them, and its \key{TRUE} expression
-finds integer one. The common workload avoids those differences.
-
-\paragraph{Narrower comparisons.}
-The C++ hash map reserves space for all entries and uses a variant
-for mixed keys or a fixed integer pair with a word hash. The
-libart radix tree and libcuckoo hash table receive the same
-pre-encoded binary suffixes as KVSpace's binary interface
-\cite{libart,cuckoo}. The C++ drivers keep encoded strings in a
-vector. KVSpace's binary grid uses strided input. These rows match
-bytes but still differ in memory layout and coordination.
-
-At the largest size in Table~\ref{tab:systems}, ETS takes 80.0\,ns for mixed keys and
-108.6\,ns for pairs. KVSpace takes 115.6 and 124.6\,ns with
-prepared descriptors. The C++ map takes 22.5\,ns for pairs.
-For a process that knows the schema and only needs a point
-index, that is a strong reason to choose a simpler structure.
-The table cannot attribute the entire gap to type handling.
-Language runtimes, statement execution, input layout, memory
-ownership and synchronization also differ.
+The C++ map reserves space and uses a variant or fixed pair.
+Libart and libcuckoo take the same encoded suffix bytes as
+binary KVSpace~\cite{libart,cuckoo}. The C++ drivers use a vector
+of strings while the KVSpace binary grid uses strided input.
+At 65,536 pairs the C++ map takes 22.5\,ns, ETS takes 108.6\,ns
+and KVSpace with prepared descriptors takes 124.6\,ns.
+Execution environments, coordination and input layouts differ.
+For known names alone the local map is a strong baseline.
 
 \subsection{Space, updates and enumeration}
 \label{sec:space}
@@ -249,36 +202,10 @@ tail lengths in the word-at-a-time hash. The experiment varies
 both the hash input and the name representation, so it cannot
 isolate that explanation.
 
-\begin{table*}[t]
-\caption{\meas{} First-fill key bytes per member for 65,536
-children in total, sorted by increasing parent count. The repeated
-columns share the same names across all parents. Distinct columns
-use disjoint names. Integer is an inline unsigned identifier.}
-\label{tab:reuse}
-\centering
-\small
-\setlength{\tabcolsep}{6.1pt}
-\begin{tabular}{@{}rrrrrrrr@{}}
-\toprule
-& & & \multicolumn{2}{c}{Decimal string} & \multicolumn{3}{c}{Coordinate}\\
-\cmidrule(lr){4-5}\cmidrule(lr){6-8}
-Parents & Per parent & Integer & Repeated & Distinct & Repeated array & Repeated text & Distinct array\\
-\midrule
-\ReuseRows
-\bottomrule
-\end{tabular}
-\end{table*}
-
 \paragraph{Repetition across parents.}
-We distribute a fixed population over pre-existing parents,
-fill and empty each population three times and compare the first
-high-water increments. The last two agree in all 24 cases. For
-256 parents, the repeated and distinct arrays cost 100.18 and
-146.39 bytes per child respectively (Table~\ref{tab:reuse}).
-The inline integer uses 100.00. Varying the number of parents
-also changes bucket allocation. Holding that number fixed and
-comparing repeated with distinct coordinates exposes the
-contribution of name sharing. For example, two matrices with the
-same occupied block positions can share names even when every
-block value differs. The repeated and distinct columns model
-the two extremes of coordinate overlap.
+We distribute 65,536 children over pre-existing parents and
+compare first-fill high-water increments. With 256 parents,
+sharing the same coordinate set across parents costs 100.18
+key bytes per child, close to 100.00 for an inline integer.
+Disjoint coordinate sets cost 146.39. Fixing the parent count
+holds bucket allocation constant while varying name reuse.

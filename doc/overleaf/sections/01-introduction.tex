@@ -1,59 +1,69 @@
 \section{Introduction}
 \label{sec:intro}
 
-In KVLang, the compiler stores a function's parameter declarations
-in a shared directory. For the greatest common divisor function
-the directory is \key{/lib/gcd/.param/}. The interpreter knows
-the row and column of each declaration. An inspector in another
-process might know only the directory. Can it discover the names
-and then use the same lookup operation as the interpreter?
+\emph{Data should live in a shared memory plane, with names and
+lifetimes independent of the programs that create them.}
+The program that creates an object should have no exclusive
+claim on it. An authorized program written much later should be
+able to use the same allocation directly.
 
-Consider the signed coordinate $(0,-1)$. To fetch the value
-again, an inspector can return even an opaque key to the store.
-To display two signed integers, it must also know how to interpret
-the key. A packed word requires an agreed layout. A tuple codec
-can recover typed fields~\cite{foundation}. Neither representation
-by itself determines what the parent lists. With one directory per
-row the inspector sees rows first. With a whole coordinate per
-child it sees occupied positions in a single listing.
+Consider a user in 2026 who asks a large language model for a
+one-off inventory importer. Tomorrow the user asks for a warehouse
+valuation and next week for a report on the most valuable warehouse. There is
+little reason to prescribe how many programs to generate or
+which algorithm each must use. There is a good reason to keep the
+meaning of a warehouse identifier and a price in cents stable.
+The user organizes the directories and decides what each contains,
+who may change it and how long to keep it. Each program implements a function over these
+directories. For example, two different valuation algorithms can
+both read \key{/inventory/} and publish to \key{/valuation/}.
+The report depends only on that output contract.
 
-\paragraph{One lookup interface for two readers.}
-KVSpace~\cite{kvspace} pairs an \emph{anchor}, a checked reference
-to a shared directory, with a \emph{segment}, a typed path
-component. The interpreter constructs the segment $(0,-1)$ from
-two integers. The inspector obtains it by listing the parent.
-Both supply a parent anchor and a descriptor containing the type,
-payload and binding kind. The kind selects a leaf or a directory,
-which can coexist at the same coordinate. A reader can resolve
-either binding without building a path string or receiving a
-pointer from the writer.
+\paragraph{A test of independence.}
+Let the importer exit. Can a new valuation program produce
+the right answer without importing the original code, calling
+a running service or requesting a new export? Could a
+second implementation replace it without changing the report?
+Files and databases already support forms of this independence.
+We ask what it costs to offer it at the granularity of individual
+shared memory allocations.
 
-Our contribution is the contract connecting these operations.
-The anchor identifies the parent across mappings. The directory
-returns exactly the input that relative lookup accepts. A
-fixed-length array makes the element type and count visible
-in that input. An application still defines what the axes mean.
-The distinction matters when a reader wants to inspect the
-coordinates as well as retrieve the values.
+On one host, cooperating programs can resolve paths into their own
+mappings and access binary bodies directly. This avoids requiring
+the creator to serialize a response or run an HTTP service for
+each new consumer. Programs still agree on representations,
+units and publication rules. The operating environment must
+enforce access policy. The shared plane lasts only as long as the
+store is retained.
 
-We develop and evaluate this design in three steps.
+\paragraph{The granularity of an address.}
+Consider the quantity of product 17 in warehouse 7.
+Under \key{/inventory/}, the segment \key{@[2]uint32:7,17/}
+names its row. A reader can enumerate that row and resolve
+\key{quantity} as a separate allocation. Its \key{langtype} is
+\key{uint32}. Packing the row into one value can preserve all the
+information a reader needs, but couples the allocation lifetimes of
+the cells. A flat key per cell restores independent allocation.
+A row directory also gives the reader a place to begin a local scan.
+
+\paragraph{What we test.}
+We call the organization \emph{transparent to a reader} to the
+extent that the reader can recover the declared logical fields,
+verify their representations and locate their allocations with a
+specified public interface. We give competing layouts their
+decoders. We ask three questions.
 \begin{enumerate}
-\item We give the conditions under which a listed name resolves
-to the same binding and show how the directory boundary changes
-the work of listing a sparse matrix (\S\ref{sec:contract}).
-\item We describe how the shared index checks a parent anchor,
-shares names across parents and separates directory validity
-from the lifetime of a value offset
-(\S\S\ref{sec:encoding}--\ref{sec:lifetime}).
-\item We replay four KVLang traces and vary directory size and
-key layout. A second process either reuses every listed key
-or first tests a coordinate field. We compare these operations
-on arrays, encoded tuples and packed words in the same store
-(\S\S\ref{sec:runtime}--\ref{sec:selection}).
+\item Which identities survive enumeration, remapping and
+rebinding? We specify the path, allocation and anchor contracts
+(\S\S\ref{sec:contract}--\ref{sec:lifetime}).
+\item Can a replacement program reuse earlier results?
+We test field recovery, compose generated programs and identify
+the application knowledge needed in five projects (\S\ref{sec:transparency}).
+\item What does naming cost on the execution path? We separate
+coordinate construction, allocation, prefix reuse and the impact
+of a reader on writers (\S\S\ref{sec:method}--\ref{sec:handoff}).
 \end{enumerate}
 
-Packing sets a useful limit. With a shared layout it gives the
-shortest median discovery frame (Table~\ref{tab:discover}).
-Arrays expose the field layout and cost less than encoded tuples
-even when the reader never interprets a field
-(Table~\ref{tab:members}).
+Our examples test whether composition works under a known
+contract. A larger study must measure how often a new program can
+use an existing directory correctly and what maintaining it costs.

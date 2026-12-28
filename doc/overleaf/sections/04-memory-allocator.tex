@@ -18,9 +18,9 @@ Figure~\ref{fig:layout} shows the references between these structures.
 \node[item=eventbrown,minimum width=4.45cm] (n) at (0,-1.62)
   {Interned array\\Reference count $=2$};
 \node[item=valuegreen,minimum width=3.18cm] (va) at (-1.93,-3.21)
-  {Value under $p$\\header and body};
+  {Value under $p$\\body and \key{langtype}};
 \node[item=valuegreen,minimum width=3.18cm] (vb) at (1.93,-3.21)
-  {Value under $q$\\header and body};
+  {Value under $q$\\body and \key{langtype}};
 \draw[link=eventbrown] (a.south) -- (n.north west-|a.south);
 \draw[link=eventbrown] (b.south) -- (n.north east-|b.south);
 \draw[link=valuegreen] (a.west) -- ++(-.20,0) |- (va.west);
@@ -83,3 +83,17 @@ the previous allocation. A caller needing the old contents must
 arrange their preservation. Removing a binding also releases its
 value immediately. Free lists for key blocks and name classes can
 retain capacity after deletion.
+
+\paragraph{The value type belongs to the allocation.}
+For typed application data we require every XValue to carry a
+nonempty \key{langtype} in attribute tag 1. One attribute costs
+one tag byte, two length bytes and the type bytes. In our examples
+the root and all directories carry \key{index} with empty bodies.
+A quantity has four body bytes and \key{uint32}, while a translation
+has twelve and \key{[3]float32}. The same component type can
+therefore select allocations of different value types. The
+application initializes the body and attributes before publication
+and restores both after a moving resize. The underlying library
+checks record structure. It does not assign language semantics to
+tags or synthesize a type for a newly created root. The examples
+explicitly initialize it.

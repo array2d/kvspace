@@ -20,6 +20,9 @@ jobs:
         run: |
           python3 tutorial/1-shared-weights/main.py
           python3 tutorial/2-process-sync/test_watch.py -v
+          python3 tutorial/3-scene-graph/main.py
+          python3 tutorial/4-database-table/main.py
+          python3 benchmark/typed_path_transparency.py
       - name: 单元测试
         run: ctest --test-dir build --output-on-failure
                                                 
