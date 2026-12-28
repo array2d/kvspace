@@ -45,14 +45,15 @@ the work of listing a sparse matrix (\S\ref{sec:contract}).
 shares names across parents and separates directory validity
 from the lifetime of a value offset
 (\S\S\ref{sec:encoding}--\ref{sec:lifetime}).
-\item We replay four KVLang access traces, vary key layout and
-directory size, and measure a two-process reader that resolves
-the members it lists. Separate controls measure the cost of
-traversing ancestors and the effect of continuous enumeration
-on an unrelated writer (\S\S\ref{sec:runtime}--\ref{sec:handoff}).
+\item We replay four KVLang traces and vary directory size and
+key layout. A second process either reuses every listed key
+or first tests a coordinate field. We compare these operations
+on arrays, encoded tuples and packed words in the same store
+(\S\S\ref{sec:runtime}--\ref{sec:selection}).
 \end{enumerate}
 
-The comparison with packing sets a useful limit. When both
-processes know the layout, a packed word supports the same point
-queries and has the lowest median frame time in our discovery
-experiment (Table~\ref{tab:discover}).
+Packing sets a useful limit. With a shared layout it gives the
+shortest median discovery frame (Table~\ref{tab:discover}).
+Arrays expose the field layout and cost less than encoded tuples
+even when the reader never interprets a field
+(Table~\ref{tab:members}).

@@ -26,7 +26,7 @@ before these runs.
 
 \paragraph{Schedule.}
 For each size $N$ and trial $j=1,\ldots,17$, we seed the Python
-generator with $127533+100000j+N$. Each synthetic test shuffles
+generator with $127533+100000j+N$. The point workloads shuffle
 the $N$ ordinals once and repeats that permutation to 262,144
 lookups. All implementations receive the same order. We shuffle
 configuration order with the same generator. Program traces retain
@@ -36,8 +36,8 @@ case. Within a program, complete interpreter calls reuse the
 prepared layout.
 
 \paragraph{Measurement.}
-A lookup starts from an ordinal and ends with a checked offset
-or identifier. Timed KVSpace lookups compare offsets with a table
+A point lookup starts from an ordinal and ends with a checked offset
+or identifier. Timed KVSpace point lookups compare offsets with a table
 built during insertion. Before timing, a full pass also checks the
 eight-byte identifier in each value. Configuration setup, insertion,
 warm-up, trace collection and output are outside the lookup timer.
@@ -47,8 +47,9 @@ the fifth, ninth and thirteenth ordered trial values as $Q_1$,
 median and $Q_3$. These quartiles describe run variation. They do
 not estimate individual query tail latency.
 
-Each run contains \TotalRecords{} observations across 478
-configurations and metrics. We check the seed, schedule,
-denominators and complete trial matrix before generating tables.
-Unless a table names the second processor, it uses the primary
-run. We never pool the two runs.
+Each original run contains \TotalRecords{} observations across
+478 configurations and metrics. Two additional reader runs
+(\S\ref{sec:selection}) contribute 612 observations each. We
+check the seeds, denominators and trial matrix before generating
+tables. We report primary runs unless indicated and never pool
+processors.

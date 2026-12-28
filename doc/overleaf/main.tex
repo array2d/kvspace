@@ -28,7 +28,7 @@
 An interpreter looks up coordinates it knows, while an inspector in another process may first need to discover which coordinates exist.
 KVSpace pairs a checked directory anchor with a fixed-length array descriptor that either process can construct or obtain by enumeration, exposing the element type and count directly.
 Replaying \TotalVisits{} lookups from four KVLang programs on one host, we measure median costs of \ArrayRange{}\,ns for a locally constructed array, \DecimalRange{}\,ns for decimal conversion and lookup, and \PackRange{}\,ns for a packed word.
-In a two-process handoff, the reader passes listed descriptors unchanged to relative lookup for 32 bindings held stable per frame, with median frame times of 17.7 microseconds for arrays and 16.7 for packed words with a shared layout.
+For 65,536 bindings with small coordinates, a second process lists the keys, selects one quarter by column and reads their values in a median 19.93\,ns per listed binding with arrays, 26.92 with FoundationDB tuple encoding and 18.48 with packed words inside the same store.
 \end{abstract}
 \keywords{typed array keys, shared memory, directory enumeration, relative lookup, language runtimes}
 \setlength{\emergencystretch}{1.5em}
@@ -54,10 +54,10 @@ Revision \key{86002b4b}. See \key{layout/src/ffi.rs},
 \bibitem{kvspace}
 Array2D. \href{https://github.com/array2d/kvspace/tree/33a8f0ce24db5d3392735a7efebf1b938b3b4fec}{\emph{KVSpace v0.3.46}}. Revision \key{33a8f0c}. See the public headers, directory implementation, path encoding and name tree.
 \bibitem{artifact}
-Array2D. \href{https://github.com/array2d/kvspace/tree/41e2f439075835bd0c7f5b7286f95db4b5a14439/benchmark}{\emph{KVSpace typed coordinate experiments}}.
-Revision \key{41e2f43}. See
-\href{https://github.com/array2d/kvspace/tree/41e2f439075835bd0c7f5b7286f95db4b5a14439/benchmark/result}{raw data and reproduction instructions} and
-\href{https://github.com/array2d/kvspace/blob/41e2f439075835bd0c7f5b7286f95db4b5a14439/tests/shm/test_key_lookup.c}{directory tests}.
+Array2D. \href{https://github.com/array2d/kvspace/tree/8d634fb14c7f10d37596bcd8fb0cd34f22ae1795/benchmark}{\emph{KVSpace typed coordinate experiments}}.
+Revision \key{8d634fb}. See
+\href{https://github.com/array2d/kvspace/tree/8d634fb14c7f10d37596bcd8fb0cd34f22ae1795/benchmark/result}{raw data and reproduction instructions} and
+\href{https://github.com/array2d/kvspace/blob/8d634fb14c7f10d37596bcd8fb0cd34f22ae1795/tests/shm/test_key_lookup.c}{directory tests}.
 \bibitem{nested}
 Array2D. \href{https://github.com/array2d/nestedslotboxmalloc/tree/v0.2.1}{\emph{Nested Slot Boxes v0.2.1}}.
 Shared-memory allocation interface.
@@ -69,6 +69,7 @@ Erlang/OTP contributors. \href{https://www.erlang.org/docs/24/man/ets.html}{\emp
 FoundationDB contributors.
 \href{https://apple.github.io/foundationdb/data-modeling.html}{\emph{Data modeling}} and
 \href{https://github.com/apple/foundationdb/blob/main/design/tuple.md}{\emph{Tuple layer typecodes}}.
+\href{https://pypi.org/project/foundationdb/8.0.1/}{\emph{Python tuple layer, release 8.0.1}}.
 \bibitem{boost}
 Ion Gazta\~naga. \href{https://www.boost.org/doc/libs/1_86_0/doc/html/interprocess/offset_ptr.html}{\emph{Mapping Address Independent Pointer: offset\_ptr}}. Boost.Interprocess 1.86.
 \bibitem{art}
