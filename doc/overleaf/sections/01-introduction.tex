@@ -8,52 +8,51 @@ the row and column of each declaration. An inspector in another
 process might know only the directory. Can it discover the names
 and then use the same lookup operation as the interpreter?
 
-Consider the signed coordinate $(0,-1)$. A string \key{[0,-1]} is
-readable but requires agreement on a grammar. A pair of integers in
-one machine word avoids decimal conversion but leaves the consumer
-to supply the field widths, order and signs. Two successive path
-components expose a directory for row zero, so a list of the parent
-now returns rows. These choices differ even when all three retrieve
-the right value on a known point query. An application can instead
-use a tuple codec~\cite{foundation}. The remaining question is what
-the directory itself should expose and how much its interface costs.
+Consider the signed coordinate $(0,-1)$. To fetch the value
+again, an inspector can return even an opaque key to the store.
+To display two signed integers, it must also know how to interpret
+the key. A packed word requires an agreed layout. A tuple codec
+can recover typed fields~\cite{foundation}. Neither representation
+by itself determines what the parent lists. With one directory per
+row the inspector sees rows first. With a whole coordinate per
+child it sees occupied positions in a single listing.
 
-KVSpace stores values in shared memory. Its unit of naming is a
-\emph{segment}, a typed component of a hierarchical path. An array
-can occupy one segment. A single lookup can therefore select an
-entire coordinate relative to an \emph{anchor}, a checked reference
-to a directory. A list operation returns names in the same form that
-lookup takes. A leaf and a directory can share a component without
-sharing a value. These properties allow a reader to discover the two
-bindings independently even when the reader maps the store at a
-different virtual address.
+\paragraph{One lookup interface for two readers.}
+KVSpace~\cite{kvspace} pairs an \emph{anchor}, a checked reference
+to a shared directory, with a \emph{segment}, a typed path
+component. The interpreter constructs the segment $(0,-1)$ from
+two integers. The inspector obtains it by listing the parent.
+Both supply a parent anchor and a descriptor containing the type,
+payload and binding kind. The kind selects a leaf or a directory,
+which can coexist at the same coordinate. A reader can resolve
+either binding without building a path string or receiving a
+pointer from the writer.
 
-This choice also determines what a directory indexes. A matrix
-worker may request a single block, while a scheduler needs every
-block in a row. We compare the enumeration work of the two layouts
-in \S\ref{sec:point} and time point queries in \S\ref{sec:grid}.
+Our contribution is the contract connecting these operations.
+The anchor identifies the parent across mappings. The directory
+returns exactly the input that relative lookup accepts. A
+fixed-length array makes the element type and count visible
+in that input. An application still defines what the axes mean.
+The distinction matters when a reader wants to inspect the
+coordinates as well as retrieve the values.
 
-This paper studies that choice in the released KVSpace
-implementation~\cite{kvspace}. We ask three questions.
-
+We develop and evaluate this design in three steps.
 \begin{enumerate}
-\item What can an enumerating reader reconstruct? We state the
-conditions under which reusing a listed name selects the intended
-binding, including the exception for implicit directories
-(\S\S\ref{sec:contract}--\ref{sec:lifetime}).
-\item What does a typed coordinate cost on a real access sequence?
-We capture the layout and ordered lookups of four KVLang programs,
-time complete calls separately, and replay the same lookups with
-alternative representations (\S\ref{sec:runtime}).
-\item How far does this result extend? We vary directory size, input
-layout and name reuse, compare in-memory indexes, and test a reader
-that first learns the names from a producer
-(\S\S\ref{sec:grid}--\ref{sec:handoff}).
+\item We give the conditions under which a listed name resolves
+to the same binding and show how the directory boundary changes
+the work of listing a sparse matrix (\S\ref{sec:contract}).
+\item We describe how the shared index checks a parent anchor,
+shares names across parents and separates directory validity
+from the lifetime of a value offset
+(\S\S\ref{sec:encoding}--\ref{sec:lifetime}).
+\item We replay four KVLang access traces, vary key layout and
+directory size, and measure a two-process reader that resolves
+the members it lists. Separate controls measure the cost of
+traversing ancestors and the effect of continuous enumeration
+on an unrelated writer (\S\S\ref{sec:runtime}--\ref{sec:handoff}).
 \end{enumerate}
 
-We distinguish code properties~\cite{kvspace,kvlang} from measured
-costs and derived ratios. Each results caption identifies the source
-of its numbers. The comparison with packing is particularly useful.
-When two participants already share a coordinate schema, the packed
-word has enough information. An array also lets a reader inspect
-the type and shape of a name without a private packing convention.
+The comparison with packing sets a useful limit. When both
+processes know the layout, a packed word supports the same point
+queries and has the lowest median frame time in our discovery
+experiment (Table~\ref{tab:discover}).

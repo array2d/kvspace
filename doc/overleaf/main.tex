@@ -21,16 +21,16 @@
 \input{sections/results}
 \begin{document}
 \title[Typed Coordinates in KVSpace]{Typed Coordinates in a Shared-Memory Namespace}
-\subtitle{Point Indexing and Directory Enumeration in KVSpace}
+\subtitle{From Directory Enumeration to Anchored Lookup in KVSpace}
 \author{miaobyte}
 \renewcommand{\shortauthors}{miaobyte}
 \begin{abstract}
-An interpreter can index an instruction by row and column, while an inspector in another process may need to discover which coordinates exist.
-KVSpace uses a fixed-length array as one path component so that a single directory indexes complete coordinates and enumeration returns the typed descriptors that relative lookup accepts.
-Replaying \TotalVisits{} observed instruction and parameter lookups from four KVLang programs on one host, we measure median costs of \ArrayRange{}\,ns for a locally constructed array, \DecimalRange{}\,ns for direct decimal conversion and lookup, and \PackRange{}\,ns for a packed word with a shared schema.
-In a separate two-process handoff that includes discovering and checking 32 new bindings, a frame takes a median 17.7 microseconds with arrays and 16.7 with packed words.
+An interpreter looks up coordinates it knows, while an inspector in another process may first need to discover which coordinates exist.
+KVSpace pairs a checked directory anchor with a fixed-length array descriptor that either process can construct or obtain by enumeration, exposing the element type and count directly.
+Replaying \TotalVisits{} lookups from four KVLang programs on one host, we measure median costs of \ArrayRange{}\,ns for a locally constructed array, \DecimalRange{}\,ns for decimal conversion and lookup, and \PackRange{}\,ns for a packed word.
+In a two-process handoff, the reader passes listed descriptors unchanged to relative lookup for 32 bindings held stable per frame, with median frame times of 17.7 microseconds for arrays and 16.7 for packed words with a shared layout.
 \end{abstract}
-\keywords{fixed-length array keys, point indexes, shared memory, hierarchical namespaces, directory enumeration, language runtimes}
+\keywords{typed array keys, shared memory, directory enumeration, relative lookup, language runtimes}
 \setlength{\emergencystretch}{1.5em}
 \maketitle
 \raggedbottom

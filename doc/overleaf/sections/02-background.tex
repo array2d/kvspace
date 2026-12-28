@@ -51,17 +51,21 @@ writer binds that directory. Adding a leaf \key{/a} does not change
 this fact. In general, a node with a live child is visible as a
 directory regardless of whether its directory binding exists.
 
-\paragraph{The round trip.}
-Assume a bound parent whose children and bindings remain stable
-from enumeration through lookup. The listing operation
-\key{kvspaceListMembers} copies $t$, $b$ and $k$ into storage owned
-by the caller. For a bound entry the reader passes the returned
-descriptor directly to the resolver. Given the same parent,
-\key{kvspaceResolveOffset} searches for $s$ and selects binding $k$. Uniqueness of the child and of each binding implies
-that the returned offset is the original one. This argument
-excludes structural entries without a binding. It also requires
-the list buffers to remain valid. It says nothing about a later
-delete and reinsert.
+\paragraph{From a listed name to a value.}
+Let $a$ be a valid anchor for $p$ in the same live store.
+The reader calls \key{kvspaceListMembers} with $a$ and an empty
+suffix. It receives descriptors $d=(t,b,k)$ in its own buffers.
+For each bound entry it supplies $d$ as the sole segment to
+\key{kvspaceResolveOffset} with the same $a$. While the directory,
+bindings and value locations remain stable,
+\[
+  \mathrm{resolve}(a,d)=\mathrm{offset}(p,(t,b),k).
+\]
+The anchor selects $p$, the type and bytes select its unique
+child, and the kind selects one binding. The reader adds the
+offset to its own mapping base. This argument requires live list
+buffers and excludes unbound structural entries. The anchor does
+not protect a child against deletion between calls.
 
 \subsection{Which coordinates belong in one key?}
 \label{sec:point}
