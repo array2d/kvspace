@@ -1,20 +1,23 @@
 \section{Conclusion}
 
-An integer array lets a directory expose a complete coordinate as
-one typed name. A reader can use a listed, bound member directly
-while the directory is stable. On the four KVLang traces this
-avoids decimal construction and approaches the lookup cost of a
-packed word. Packing remains attractive when the schema is fixed,
-especially for large directories of distinct names. When names
-repeat across parents, interning reduces the extra key storage.
-For process handoff, anchor reuse shortens the search, while
-reuse of a value offset requires a separate lifetime agreement.
-Continuous large listings remain a limit for unrelated writers.
+KVSpace lets a process that discovers a coordinate use the same
+lookup as one that constructs it. The anchor identifies the
+parent, the array describes the component, and the binding kind
+selects a leaf or directory. This division lets a reader inspect
+the element type and count without a private packing convention.
+In large directories the array costs less than a tuple encoding
+even for readers that never inspect a field. Packed words also
+support direct reuse and give the shortest frames with a shared
+layout. A row directory remains useful
+when readers enumerate one row at a time. An anchor saves repeated
+traversals, but callers must still coordinate updates across
+enumeration and lookup. Continuous large listings can delay
+unrelated writers.
 
 \paragraph{Artifact availability.}
 The benchmark sources, checked traces, raw measurements, build
 commands and table generator are pinned at revision
-\key{41e2f43}~\cite{artifact}. The library and language sources
+\key{8d634fb}~\cite{artifact}. The library and language sources
 have independent revision pins~\cite{kvspace,kvlang}.
 
 \paragraph{Use of artificial intelligence.}

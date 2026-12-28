@@ -58,6 +58,8 @@ jobs:
             benchmark/result/csv/name-reuse-33a8f0c.csv \
             benchmark/result/csv/kvlang-traces-86002b4b.csv \
             benchmark/result/csv/results-kvspace-33a8f0c-20261227T145432Z.csv \
+            benchmark/result/csv/members-kvspace-33a8f0c-20261228T043620Z.csv \
+            benchmark/result/csv/members-kvspace-33a8f0c-20261228T043643Z.csv \
             | diff -u doc/overleaf/sections/results.tex -
       - name: Rust bindings
         run: |

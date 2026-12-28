@@ -23,11 +23,13 @@ store-wide 64-bit generation. A newly bound directory takes the
 new generation as its epoch. Removing the directory clears its
 epoch. Changing children leaves the parent epoch intact. Replacing
 a value without unbinding the directory also leaves it intact.
-Counter wrap aborts the operation's process. Thus, within one live
-store and normal execution, recreating a directory at the same
-node offset cannot revive the old anchor. The descriptor carries
-no store identifier. Callers must use it only with the same store
-instance.
+Counter wrap aborts the operation's process. Released nodes go
+onto a dedicated node free list. Names and hash tables draw from
+separate lists. A reused node starts with a zero epoch until a
+directory is bound~\cite{kvspace}. Thus recreating a directory at
+the same offset cannot revive the old anchor in normal execution.
+The anchor carries no store identifier and belongs to one live
+store instance.
 
 \paragraph{What the caller protects.}
 The read section ends when lookup returns. A raw value offset has

@@ -30,9 +30,7 @@ a 64-byte stride. Dense inputs place the same payloads consecutively.
 Bracket text is the literal string representation. Strict text
 and the binary path encode a typed pair and require parsing.
 The two-level version uses a signed integer directory for the
-row and an integer leaf for the column. This adds a traversal
-and changes enumeration. Finding all coordinates from the parent
-now requires visiting row directories.
+row and an integer leaf for the column.
 
 The wrapped control encodes the eleven bytes in
 \S\ref{sec:encoding} as an array of eleven unsigned bytes. Its
@@ -41,6 +39,18 @@ codec can reconstruct a typed coordinate. Both this method and
 the native array use the same intern pool. This is a compact
 alternative within the existing interface. It does not benchmark
 a separate general-purpose byte-key store.
+
+\paragraph{One pair or two levels?}
+\meas{} At 65,536 points the prepared array takes 182.4\,ns
+per lookup and two levels take 249.2\,ns (Table~\ref{tab:grid}).
+Both start at the grid anchor with a 64-byte payload stride.
+Splitting changes both descriptor count and directory fanout.
+We do not cache row anchors.
+
+\derived{} With four points per row, full enumeration visits
+one directory for pairs or 16,385 for two levels
+(\S\ref{sec:point}). A row directory lists only four points.
+We did not time row scans.
 
 \paragraph{The cost of reading a prepared key.}
 At 32 entries a prepared strided pair takes 41.0\,ns and a pair
@@ -268,4 +278,7 @@ high-water increments. The last two agree in all 24 cases. For
 The inline integer uses 100.00. Varying the number of parents
 also changes bucket allocation. Holding that number fixed and
 comparing repeated with distinct coordinates exposes the
-contribution of name sharing.
+contribution of name sharing. For example, two matrices with the
+same occupied block positions can share names even when every
+block value differs. The repeated and distinct columns model
+the two extremes of coordinate overlap.

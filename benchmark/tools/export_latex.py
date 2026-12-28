@@ -3,6 +3,7 @@ import csv
 import random
 import sys
 from collections import Counter, defaultdict
+from itertools import product
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -138,6 +139,53 @@ def export_reuse(source):
                        for parents in (1, 16, 256, 4096)])
 
 
+def quartiles(values, divisor=1):
+    ordered = sorted(values)
+    return [ordered[index] / divisor for index in (8, 4, 12)]
+
+
+def member_rows(reader_four, reader_six):
+    layouts = ("compact", "wide")
+    kinds = ("array", "tuple", "packed")
+    actions = ("reuse", "filter")
+    time_fields = ("list_ns", "filter_ns", "lookup_ns", "total_ns")
+    compact_bytes = {count: sum(32 * (1 + (index.bit_length() + 7) // 8) + 62
+                                for index in range(1, count // 32 + 1)) for count in sizes}
+    groups = defaultdict(list)
+    for reader, source in ((4, reader_four), (6, reader_six)):
+        expected = set(product(layouts, sizes, kinds, actions, trials))
+        for row in csv.DictReader(source):
+            layout, kind, action = row["layout"], row["representation"], row["action"]
+            count, trial = int(row["bindings"]), int(row["trial"])
+            expected.remove((layout, count, kind, action, trial))
+            seed = 127533 + trial * 100000 + count
+            identity = row["version"], row["writer"], int(row["reader"]), int(row["seed"])
+            if identity != (revision[:7], "2", reader, seed):
+                raise ValueError(row)
+            length = count * 8
+            if kind == "tuple":
+                length = compact_bytes[count] if layout == "compact" else count * 10
+            matches = count if action == "reuse" else count // 4
+            input_count = count * int(row["passes"])
+            if (input_count, int(row["matched_per_pass"]), int(row["bytes_per_list"])) != (262144, matches, length):
+                raise ValueError(row)
+            listing, filtering, lookup, total = (int(row[name]) for name in time_fields)
+            if listing <= 0 or lookup <= 0 or filtering < 0 or (filtering > 0) != (action == "filter"):
+                raise ValueError(row)
+            if listing + filtering + lookup != total:
+                raise ValueError(row)
+            groups[reader, layout, count, kind, action].append(total / input_count)
+        if expected:
+            raise ValueError(f"{len(expected)} missing member results for reader {reader}")
+    rows = []
+    for layout, kind in product(layouts, kinds):
+        reuse, filtered = [quartiles(groups[4, layout, 65536, kind, action]) for action in actions]
+        replication = [quartiles(groups[6, layout, 65536, kind, action])[0] for action in actions]
+        rows.append([layout.title(), kind.title(), *reuse, *filtered, *replication])
+    return [[*row[:2], *(f"{value:.2f}" for value in row[2:])]
+            for row in sorted(rows, key=lambda row: (row[0], row[2]))]
+
+
 def export(groups, replication, slots, visits):
     def series(count, kind="mixed", form="segments", operation="lookup", origin="anchor", system="KVSpace",
                observations=groups):
@@ -147,10 +195,6 @@ def export(groups, replication, slots, visits):
 
     def median(*args, **options):
         return sorted(series(*args, **options))[8]
-
-    def quartiles(values, divisor=1):
-        ordered = sorted(values)
-        return [ordered[index] / divisor for index in (8, 4, 12)]
 
     corpus, populations = [], []
     for name, members in slots.items():
@@ -260,7 +304,7 @@ def export(groups, replication, slots, visits):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    for argument in ("results", "reuse", "traces", "replication"):
+    for argument in ("results", "reuse", "traces", "replication", "members_reader_four", "members_reader_six"):
         parser.add_argument(argument, type=argparse.FileType("r"))
     inputs = parser.parse_args()
     slots, visits = read_traces(inputs.traces)
@@ -269,5 +313,7 @@ if __name__ == "__main__":
     for key in groups:
         if key[-2] == "growth" and groups[key] != replication[key]:
             raise ValueError(f"replication changed key footprint {key}")
+    members = member_rows(inputs.members_reader_four, inputs.members_reader_six)
     export(groups, replication, slots, visits)
     export_reuse(inputs.reuse)
+    emit("MemberRows", members)

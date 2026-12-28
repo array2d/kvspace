@@ -41,9 +41,10 @@ the first frame. The reader makes eight passes. In the root case
 both processes use full descriptor paths. We next give only the
 reader an anchor, then both processes. Finally, both use an anchor
 and the reader resolves each name only on the first pass. It
-reads all 256 identifiers in every case. Table~\ref{tab:known}
-separates the savings from skipping ancestor searches from the
-additional savings of skipping repeated lookups.
+reads all 256 identifiers in every case. Using anchors on both
+sides reduces median frame time from 48.9 to 28.9\,$\mu$s.
+Reusing offsets within the frame brings it to 18.8\,$\mu$s
+(Table~\ref{tab:known}).
 
 \begin{table}[t]
 \caption{\meas{} Known-name handoff in microseconds per frame,
@@ -62,16 +63,20 @@ Protocol & Median & $Q_1$ & $Q_3$\\
 \end{table}
 
 \paragraph{Discovering names.}
-Now the producer generates names after the fork. In frame $f$ it
-creates the sixteen pairs $(f,-1)$ through $(f,-16)$, each with a
-leaf and a directory binding. The reader knows the parent, capacity
-and validation rule. Its lookup descriptors come only from
-\key{kvspaceListMembers}. It checks the frame and column, derives
-the expected identifier using the binding kind, resolves each
-descriptor and reads its value. A 32-bit mask verifies complete
-coverage independent of the list order. A packed reader knows how
-to split the word. A wrapped reader decodes the inner binary
-suffix and takes the binding kind from the outer descriptor.
+The reader inherits a parent anchor across the fork and uses it
+after reopening the store. In frame $f$ the producer creates the
+sixteen pairs $(f,-1)$ through $(f,-16)$, each with a leaf and a
+directory binding. The reader knows this rule and could predict
+the names. Instead, it lists the parent once and passes each
+returned descriptor unchanged to lookup with the same anchor.
+
+All three representations support this operation. To check the
+value, a separate step interprets a copy of the descriptor.
+The array exposes two signed 32-bit elements. The packed reader
+knows how to split the word. The wrapped reader decodes an inner
+binary suffix. Each uses the original binding kind to compute
+the expected identifier. A 32-bit mask checks coverage in any
+order. The experiment tests discovery with a known schema.
 
 \begin{table}[t]
 \caption{\meas{} Discovery in microseconds per frame, sorted by
@@ -93,17 +98,16 @@ Name & List & First & One pass & Eight & Cached\\
 \end{tabular}
 \end{table}
 
-A single pass uses 32 reads. Eight passes either resolve every
-name each time or reuse offsets after the first pass. The array
-reader spends 0.55\,$\mu$s listing the members and 1.38\,$\mu$s
-on its first pass, including validation (Table~\ref{tab:discover}).
-An entire one-pass frame takes 17.7\,$\mu$s. These component
-medians exclude the producer and synchronization, so they cannot
-by themselves predict the frame time. The packed word wins on
-frame time given its shared schema. Native arrays avoid the extra
-decoding in the wrapped control and expose the element type and
-count directly. They still require agreement on what a row and
-column mean.
+A single pass reads 32 values. The array reader spends
+0.55\,$\mu$s listing the members. Its first pass takes
+1.38\,$\mu$s compared with 1.39 for packed words and 2.38 for
+wrapped bytes (Table~\ref{tab:discover}). This interval includes
+interpretation, resolution, reads and validation. It cannot
+isolate decoding cost. Whole one-pass frames take 16.7\,$\mu$s
+for packed words, 17.7 for arrays and 20.0 for wrapped bytes.
+Eight passes either resolve every name each time or reuse offsets
+until acknowledgement. The known-name workload uses different
+keys, so subtracting its times would not isolate enumeration.
 
 \paragraph{Cost to an unrelated writer.}
 A different test holds a mixed directory live. The peer attaches,
@@ -139,3 +143,90 @@ index read section while counting and copying the names. Anchoring
 a different parent cannot bypass exclusion. The test deliberately
 keeps a scanner active and includes scheduling and shared-memory
 effects. It gives no estimate of delays under occasional listing.
+
+\subsection{Does the reader need to inspect a field?}
+\label{sec:selection}
+
+\begin{table*}[t]
+\caption{\meas{} Arrays cost less than encoded tuples on both tasks at 65,536 bindings.
+Times include enumeration and are in nanoseconds per \emph{listed} binding.
+Reuse reads all values. Filter tests the column and reads one quarter.
+Rows within each layout follow ascending reuse median on processor 4.
+The last two columns repeat the experiment on processor 6.}
+\label{tab:members}
+\centering
+\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}llrrrrrrrr@{}}
+\toprule
+& & \multicolumn{3}{c}{Reuse on 4} & \multicolumn{3}{c}{Filter on 4} & \multicolumn{2}{c}{Medians on 6}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-10}
+Layout & Key & Median & $Q_1$ & $Q_3$ & Median & $Q_1$ & $Q_3$ & Reuse & Filter\\
+\midrule
+\MemberRows
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The frame experiment combines discovery and validation. Here
+we separate two reader tasks on a stable directory. Both begin
+with one list from an anchor. \emph{Reuse} passes every listed
+descriptor unchanged to the resolver and reads the eight-byte
+identifier at the returned offset. \emph{Filter} first collects
+the indices of descriptors whose column falls below a threshold.
+It resolves just these descriptors and reads their identifiers.
+Both include the full list cost. We divide by all listed bindings
+so the denominator stays fixed when fewer values are read.
+
+\paragraph{Data and representation.}
+The producer inserts $N/2$ pairs in shuffled order after the
+fork, each with both binding kinds. We use $N$ of 32, 4,096 and
+65,536. Compact pairs have rows starting at one and sixteen
+columns $c=-8,\ldots,7$. Wide pairs add $2^{30}$ to the row
+and replace $c$ by $2^{28}c+2^{25}$. The thresholds $-4$ and
+$-2^{30}$ select the same quarter of each population.
+
+The reader knows the two-integer layout. It reads the second
+array element or the high half of a packed word as a signed
+integer. The third representation stores two integers packed
+by the FoundationDB Python tuple layer~\cite{foundation} as one
+unsigned byte array in KVSpace. The reader skips the first
+integer using its type code and compares the second integer's
+ordered bytes with a pre-encoded bound. This avoids unpacking a
+tuple on each test. Encoding and round-trip checks run outside
+the timer. All three use the same KVSpace directory operations.
+
+\paragraph{Schedule and checks.}
+The producer on processor 2 waits while the reader uses processor
+4 or 6. The reader reopens the store at a different value base
+and uses the inherited anchor. Each trial uses one permutation
+of the $N/2$ pairs and shuffles the six cases for each layout.
+After one warm pass each case lists 262,144 bindings across
+repeated passes.
+After each pass, outside the timer, we check every returned
+identifier against the inserted key bytes, binding kind and
+expected subset, rejecting duplicates. We time a single reader
+with a known schema and no concurrent mutations.
+
+\paragraph{Where the difference appears.}
+For compact keys on processor 4, reuse takes 50.88\,ns with
+arrays and 65.16\,ns with tuples (Table~\ref{tab:members}).
+The reader never decodes a coordinate in this task. The gap
+cannot be attributed to tuple decoding. Key length changes
+the work of copying, hashing and comparing names. For example,
+the implementation specializes equality for eight
+bytes~\cite{kvspace}. Compact tuples average 4.81 payload bytes
+at this size and wide tuples take ten.
+
+In the compact filter case on processor 4, selecting indices
+alone takes a median 1.80\,ns per input for arrays and 4.83\,ns
+for tuples. The respective quartile intervals are 1.78--1.80
+and 4.73--4.88\,ns. Resolving and reading a value takes
+47.01\,ns per \emph{match} for arrays and 61.15\,ns for tuples,
+with intervals of 46.38--47.85 and 60.37--62.20\,ns. These
+stage medians need not sum to the median total. Packed words
+give the lowest total medians in every group in
+Table~\ref{tab:members}. At 32 compact bindings the reuse ordering
+can change. Arrays take 42.17\,ns and packing 43.25\,ns on
+processor 4, with overlapping quartile intervals of 41.77--42.63
+and 42.16--43.80\,ns. The artifact includes every size and stage.

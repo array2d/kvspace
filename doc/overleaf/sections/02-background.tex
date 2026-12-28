@@ -51,14 +51,43 @@ writer binds that directory. Adding a leaf \key{/a} does not change
 this fact. In general, a node with a live child is visible as a
 directory regardless of whether its directory binding exists.
 
-\paragraph{The round trip.}
-Assume a bound parent whose children and bindings remain stable
-from enumeration through lookup. The listing operation
-\key{kvspaceListMembers} copies $t$, $b$ and $k$ into storage owned
-by the caller. For a bound entry the reader passes the returned
-descriptor directly to the resolver. Given the same parent,
-\key{kvspaceResolveOffset} searches for $s$ and selects binding $k$. Uniqueness of the child and of each binding implies
-that the returned offset is the original one. This argument
-excludes structural entries without a binding. It also requires
-the list buffers to remain valid. It says nothing about a later
-delete and reinsert.
+\paragraph{From a listed name to a value.}
+Let $a$ be a valid anchor for $p$ in the same live store.
+The reader calls \key{kvspaceListMembers} with $a$ and an empty
+suffix. It receives descriptors $d=(t,b,k)$ in its own buffers.
+For each bound entry it supplies $d$ as the sole segment to
+\key{kvspaceResolveOffset} with the same $a$. While the directory,
+bindings and value locations remain stable,
+\[
+  \mathrm{resolve}(a,d)=\mathrm{offset}(p,(t,b),k).
+\]
+The anchor selects $p$, the type and bytes select its unique
+child, and the kind selects one binding. The reader adds the
+offset to its own mapping base. This argument requires live list
+buffers and excludes unbound structural entries. The anchor does
+not protect a child against deletion between calls.
+
+\subsection{Which coordinates belong in one key?}
+\label{sec:point}
+
+Consider a sparse matrix with one leaf per occupied block.
+The leaf \key{/A/@[2]int32:7,3} holds block $(7,3)$. A worker
+with an anchor for \key{/A/} supplies the pair in one descriptor.
+An inspector lists \key{/A/} to discover occupied coordinates
+without probing empty positions. A second matrix under \key{/B/}
+can share names while keeping its own values (Figure~\ref{fig:layout}).
+
+\derived{} Let $N$ blocks occupy $R$ rows. Listing pair keys visits
+one directory and returns $N$ entries. With a directory for each
+occupied row and a leaf per column within it, a full traversal
+visits $R+1$ directories and returns $R+N$ entries. To discover
+the $n_i$ blocks of row $i$, a reader can list just those $n_i$
+entries under that row. With only the pair index it must inspect
+all $N$ entries.
+
+A three-dimensional tensor can likewise use one directory per
+plane with two-element tile keys, or one three-element key per
+tile under the tensor. The type gives element format and count.
+Applications agree on axis meanings. Lookup tests the whole key
+for equality and offers no range scan within an array. These are
+design examples. We time interpreter traces and synthetic grids.

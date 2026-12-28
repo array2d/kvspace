@@ -194,6 +194,49 @@ def run_language(options, output, traces, prepared):
                         random.Random(seed), seed, slots, interpreter)
 
 
+def inspect_members(options):
+    import fdb.tuple
+
+    output = csv.writer(sys.stdout, lineterminator="\n")
+    output.writerow("version writer reader trial seed layout bindings representation action passes matched_per_pass bytes_per_list list_ns filter_ns lookup_ns total_ns".split())
+    for count in options.counts:
+        assert count % 32 == 0
+        for layout in ("compact", "wide"):
+            wide = layout == "wide"
+            boundary = -(1 << 30) if wide else -4
+            header = struct.pack("<i5s", boundary, fdb.tuple.pack((boundary,)))
+            records = []
+            for ordinal in range(count // 2):
+                row, column = ordinal // 16 + 1, ordinal % 16 - 8
+                if wide:
+                    row += 1 << 30
+                    column = (column << 28) + (1 << 25)
+                encoded = fdb.tuple.pack((row, column))
+                assert 2 <= len(encoded) <= 10 and fdb.tuple.unpack(encoded) == (row, column)
+                assert (column < boundary) == (ordinal % 16 < 4)
+                records.append(struct.pack("<IiiB10s", ordinal, row, column, len(encoded), encoded))
+            for trial in range(1, options.repeat + 1):
+                seed = 127533 + trial * 100000 + count
+                generator = random.Random(seed)
+                permutation = list(records)
+                generator.shuffle(permutation)
+                payload = header + b"".join(permutation)
+                cases = [(kind, action) for kind in ("array", "tuple", "packed") for action in ("reuse", "filter")]
+                generator.shuffle(cases)
+                for kind, action in cases:
+                    with tempfile.TemporaryDirectory(dir="/dev/shm") as temporary:
+                        command = ["taskset", "-c", str(options.writer), str(options.tools / "measure"),
+                                   kind, "segments", action, str(count), str(options.operations), "members", str(options.reader)]
+                        result = subprocess.check_output(command, input=payload, cwd=temporary)
+                    matched, size, listing, filtering, lookup = map(int, result.split(b","))
+                    assert matched == (count if action == "reuse" else count // 4)
+                    assert listing > 0 and lookup > 0 and (filtering > 0) == (action == "filter")
+                    output.writerow([options.version, options.writer, options.reader, trial, seed, layout, count, kind,
+                                     action, options.operations // count, matched, size, listing, filtering, lookup,
+                                     listing + filtering + lookup])
+                    sys.stdout.flush()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tools", type=Path, required=True)
@@ -206,7 +249,7 @@ def main():
     parser.add_argument("--frames", type=int, default=2000)
     parser.add_argument("--comparisons", nargs="*", default=[],
                         choices=["ETS", "SQLite", "Tarantool-hash", "Tarantool-tree", "variant", "libart", "libcuckoo"])
-    parser.add_argument("--suite", choices=["mixed", "grid", "kvlang"], default="mixed")
+    parser.add_argument("--suite", choices=["mixed", "grid", "kvlang", "members"], default="mixed")
     parser.add_argument("--kvlang", type=Path)
     parser.add_argument("--trace-output", type=Path)
     options = parser.parse_args()
@@ -220,6 +263,9 @@ def main():
         parser.error("each even member count must divide the number of operations")
     if not set([options.writer, options.reader]) <= os.sched_getaffinity(0):
         parser.error("both processors must be available")
+    if options.suite == "members":
+        inspect_members(options)
+        return
     output = csv.writer(sys.stdout, lineterminator="\n")
     output.writerow("suite implementation workload metric value unit version timestamp notes value_size key_depth threads percentile trial count kind format origin iterations raw_total".split())
     if options.suite == "kvlang":

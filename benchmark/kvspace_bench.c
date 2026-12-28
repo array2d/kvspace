@@ -670,6 +670,144 @@ static void measure_exchange(void *store, const char *location, workload_t produ
     printf("exchange,%u,%" PRIu64 "\n", frames, elapsed);
 }
 
+typedef struct {
+    uint8_t bytes[10], length;
+} expected_key_t;
+
+static unsigned select_columns(const kvspace_segment_t *members, unsigned count, unsigned *selected,
+                               int32_t boundary, const uint8_t *encoded_boundary) {
+    unsigned found = 0;
+    if (members->type == KVSPACE_UINT64) {
+        for (unsigned index = 0; index < count; ++index) {
+            uint64_t word;
+            memcpy(&word, members[index].data, sizeof word);
+            if ((int32_t)(word >> 32) < boundary)
+                selected[found++] = index;
+        }
+    } else if (members->type == kvspaceArrayType(KVSPACE_INT32, 2)) {
+        for (unsigned index = 0; index < count; ++index) {
+            int32_t column;
+            memcpy(&column, (const uint8_t *)members[index].data + sizeof column, sizeof column);
+            if (column < boundary)
+                selected[found++] = index;
+        }
+    } else {
+        for (unsigned index = 0; index < count; ++index) {
+            const uint8_t *bytes = members[index].data;
+            unsigned start = 1 + abs((int)bytes[0] - 0x14);
+            if (memcmp(bytes + start, encoded_boundary, members[index].length - start) < 0)
+                selected[found++] = index;
+        }
+    }
+    return found;
+}
+
+static void measure_members(void *reader, const kvspace_anchor_t *anchor, unsigned count, unsigned operations,
+                            bool filter, int32_t boundary, const uint8_t *encoded_boundary,
+                            const expected_key_t *expected) {
+    uint8_t *base = kvspaceXvalueInProcessAddress(reader);
+    kvspace_listing_t listing = {.members = calloc(count, sizeof(kvspace_segment_t)), .member_capacity = count,
+                                 .data = malloc(10 * count), .data_capacity = 10 * count};
+    unsigned *selected = calloc(count, sizeof *selected);
+    uint64_t *observed = calloc(count, sizeof *observed);
+    bool *seen = calloc(count, sizeof *seen);
+    unsigned matches = filter ? count / 4 : count;
+    uint64_t list_time = 0, filter_time = 0, lookup_time = 0;
+    assert(operations % count == 0 && count % 32 == 0);
+    for (unsigned pass = 0; pass <= operations / count; ++pass) {
+        uint64_t start = nanoseconds();
+        assert(!kvspaceListMembers(reader, NULL, 0, anchor, KVSPACE_KEY_SEGMENTS, &listing));
+        uint64_t listed = nanoseconds();
+        assert(listing.count == count);
+        if (filter)
+            assert(select_columns(listing.members, count, selected, boundary, encoded_boundary) == matches);
+        uint64_t filtered = filter ? nanoseconds() : listed;
+        for (unsigned index = 0; index < matches; ++index) {
+            kvspace_segment_t *member = listing.members + (filter ? selected[index] : index);
+            uint64_t offset;
+            assert(!kvspaceResolveOffset(reader, member, 1, anchor, KVSPACE_KEY_SEGMENTS, &offset));
+            memcpy(observed + index, base + offset + KVSPACE_XVALUE_HEAD_LEN, sizeof *observed);
+        }
+        uint64_t end = nanoseconds();
+        if (pass) {
+            list_time += listed - start;
+            filter_time += filtered - listed;
+            lookup_time += end - filtered;
+        }
+        memset(seen, 0, count * sizeof *seen);
+        for (unsigned index = 0; index < matches; ++index) {
+            uint64_t identifier = observed[index];
+            assert(identifier < count && !seen[identifier] && (!filter || identifier % 32 < 8));
+            const kvspace_segment_t *member = listing.members + (filter ? selected[index] : index);
+            const expected_key_t *original = expected + identifier / 2;
+            assert((identifier & 1) == member->directory && member->length == original->length);
+            assert(!memcmp(member->data, original->bytes, member->length));
+            seen[identifier] = true;
+        }
+    }
+    printf("%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+           matches, listing.bytes, list_time, filter_time, lookup_time);
+    fflush(stdout);
+    free(seen);
+    free(observed);
+    free(selected);
+    free(listing.data);
+    free(listing.members);
+}
+
+static void inspect_bindings(void *store, const char *connection, kvspace_anchor_t *anchor, const char *kind,
+                             unsigned count, unsigned operations, unsigned core, bool filter) {
+    int32_t boundary;
+    uint8_t encoded_boundary[5];
+    assert(fread(&boundary, sizeof boundary, 1, stdin) == 1);
+    assert(fread(encoded_boundary, sizeof encoded_boundary, 1, stdin) == 1);
+    size_t bytes = count / 2 * sizeof(expected_key_t);
+    expected_key_t *expected = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    assert(expected != MAP_FAILED);
+    int ready[2];
+    assert(!pipe(ready));
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(ready[1]);
+        select_core(core);
+        void *reader = kvspaceConnect(connection);
+        assert(reader && kvspaceXvalueInProcessAddress(reader) != kvspaceXvalueInProcessAddress(store));
+        await_peer(ready[0]);
+        measure_members(reader, anchor, count, operations, filter, boundary, encoded_boundary, expected);
+        kvspaceClose(reader);
+        _exit(0);
+    }
+    close(ready[0]);
+    for (unsigned index = 0; index < count / 2; ++index) {
+        uint32_t ordinal;
+        int32_t pair[2];
+        uint8_t tuple[10], length;
+        assert(fread(&ordinal, sizeof ordinal, 1, stdin) == 1 && ordinal < count / 2);
+        assert(fread(pair, sizeof pair, 1, stdin) == 1);
+        assert(fread(&length, 1, 1, stdin) == 1 && length >= 2 && length <= sizeof tuple);
+        assert(fread(tuple, sizeof tuple, 1, stdin) == 1);
+        kvspace_segment_t member = {pair, sizeof pair, kvspaceArrayType(KVSPACE_INT32, 2), 0};
+        if (!strcmp(kind, "tuple"))
+            member = (kvspace_segment_t){tuple, length, kvspaceArrayType(KVSPACE_UINT8, length), 0};
+        else if (!strcmp(kind, "packed"))
+            member.type = KVSPACE_UINT64;
+        else
+            assert(!strcmp(kind, "array"));
+        expected[ordinal].length = member.length;
+        memcpy(expected[ordinal].bytes, member.data, member.length);
+        for (member.directory = 0; member.directory <= 1; ++member.directory) {
+            uint64_t offset, identifier = 2 * ordinal + member.directory;
+            assert(!kvspaceRealloc(store, &member, 1, anchor, KVSPACE_KEY_SEGMENTS, sizeof identifier, 0, &offset));
+            memcpy(kvspaceXvalueInProcessAddress(store) + offset + KVSPACE_XVALUE_HEAD_LEN, &identifier, sizeof identifier);
+        }
+    }
+    signal_peer(ready[1]);
+    close(ready[1]);
+    wait_for_reader(child);
+    assert(!munmap(expected, bytes));
+}
+
 int main(int argument_count, char **arguments) {
     assert(argument_count == 8);
     const char *kind = arguments[1], *mode = arguments[3];
@@ -695,6 +833,12 @@ int main(int argument_count, char **arguments) {
     kvspace_anchor_t anchor;
     assert(!kvspaceMakeIndex(store, directory, sizeof directory - 1, NULL, KVSPACE_TEXT_LITERAL));
     assert(!kvspaceAnchorOf(store, directory, sizeof directory - 1, NULL, KVSPACE_TEXT_LITERAL, &anchor));
+    if (!strcmp(arguments[6], "members")) {
+        assert(!strcmp(mode, "reuse") || !strcmp(mode, "filter"));
+        inspect_bindings(store, connection, &anchor, kind, count, operations, atoi(arguments[7]), !strcmp(mode, "filter"));
+        kvspaceClose(store);
+        return 0;
+    }
     bool root = !strcmp(mode, "root");
     workload_t producer = prepare(count, kind, root || !strcmp(mode, "reader") ? NULL : &anchor, format);
     bool discover = !strcmp(arguments[6], "discover");

@@ -18,14 +18,17 @@ separately from address translation.
 
 \paragraph{Tuples and native keys.}
 The FoundationDB tuple layer encodes typed fields into ordered
-bytes~\cite{foundation}. A tuple-aware application can recover
-these fields. ETS supports native term keys, and Tarantool and
-SQLite support composite indexes~\cite{ets,tarantool,sqlite}.
-Our question concerns a particular interface boundary. Can the
-consumer obtain a typed child, including its leaf or directory
-kind, from the parent and pass it directly back to the same
-resolver? Section~\ref{sec:handoff} also measures a consumer
-that explicitly decodes a compact representation.
+bytes and can recover them~\cite{foundation}. ETS supports native
+term keys, and Tarantool and SQLite support composite indexes
+\cite{ets,tarantool,sqlite}. A directory could pair a tuple with
+a binding kind and offer the same round trip as KVSpace. Our
+design specializes this interface for homogeneous coordinates.
+The directory exposes element type and count alongside the
+binding kind, and the reader supplies the parent through a
+checked anchor. The wrapped control in Table~\ref{tab:discover}
+uses our binary format. Table~\ref{tab:members} uses FoundationDB
+tuple bytes inside KVSpace. It measures neither a FoundationDB
+server nor the cost of running its Python decoder.
 
 \paragraph{In-memory indexes.}
 The adaptive radix tree reduces space for sparse branches by
@@ -45,14 +48,14 @@ effects of changing a directory boundary explicit.
 Preliminary runs on host 117 encountered a failed string lookup
 and crashes in unrelated programs. A separate userspace probe
 observed a one-bit readback error on one memory page across three
-cores. We excluded all preliminary batches. A helper retained
-the affected 4\,KiB page in its own locked allocation during both
-reported runs. We checked rebuilt binaries and obtained zero
-mismatches on bounded 4\,GiB probes before, between and after the
-runs. Neither the direct cause of each failure nor the integrity
-of the rest of the machine is established. The second run on a
-different core checks repeatability on this host only. Independent
-hardware replication remains necessary.
+cores. We excluded all preliminary batches. The same bit error
+recurred in a probe before the separate reader experiments.
+For each pair of runs a helper retained the affected 4\,KiB
+page in its locked allocation. Rebuilt binaries matched, and
+bounded 4\,GiB probes before, between and after the timed runs
+reported no mismatches. These checks establish neither the cause
+of the earlier failures nor the integrity of the entire machine.
+Replication on independent hardware remains necessary.
 
 \paragraph{Workload and comparison boundaries.}
 The four programs are shipped examples with checked answers.
@@ -63,7 +66,10 @@ keys only in the replay driver. The synthetic grid stresses
 successful lookups with a repeated permutation. Negative queries,
 long random paths and skewed large populations may behave
 differently. The external comparisons mix languages and execution
-models and cover only their common point operation.
+models and cover only their common point operation. In the
+reader experiment all three consumers know which field to test.
+It does not measure discovery of an unfamiliar schema, mixed
+field types, or range scans over an ordered tuple index.
 
 \paragraph{Concurrency and failures.}
 The two-process protocol assumes cooperative clients using the
