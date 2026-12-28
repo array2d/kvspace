@@ -65,9 +65,9 @@ int store_sync(kvspace_t *store) {
                       (size_t)__atomic_load_n(&store->header->key_region_size, __ATOMIC_ACQUIRE);
     if (required <= __atomic_load_n(&store->region_keys.mapped, __ATOMIC_ACQUIRE))
         return 0;
-    pthread_mutex_lock(&store->map_lock);
+    pthread_mutex_lock(&store->local_state_lock);
     int result = region_map(&store->region_keys, required);
-    pthread_mutex_unlock(&store->map_lock);
+    pthread_mutex_unlock(&store->local_state_lock);
     return result;
 }
 static bool value_region_size_valid(size_t data_size) {
@@ -92,7 +92,7 @@ static kvspace_t *open_shared_memory_store(const char *path, size_t data_size) {
         free(store);
         return NULL;
     }
-    if (pthread_mutex_init(&store->map_lock, NULL) != 0) {
+    if (pthread_mutex_init(&store->local_state_lock, NULL) != 0) {
         pthread_mutex_destroy(&store->local_write_lock);
         free(store);
         return NULL;
@@ -183,7 +183,7 @@ fail:
         region_close(&store->region_header);
         region_close(&store->region_data);
         if (store->locks_initialized) {
-            pthread_mutex_destroy(&store->map_lock);
+            pthread_mutex_destroy(&store->local_state_lock);
             pthread_mutex_destroy(&store->local_write_lock);
         }
         free(store);
@@ -197,12 +197,13 @@ fail:
     return NULL;
 }
 static void close_shared_memory_store(kvspace_t *store) {
+    close_resource_extensions(store);
     recovery_register_release(store);
     region_close(&store->region_keys);
     region_close(&store->region_header);
     region_close(&store->region_data);
     if (store->locks_initialized) {
-        pthread_mutex_destroy(&store->map_lock);
+        pthread_mutex_destroy(&store->local_state_lock);
         pthread_mutex_destroy(&store->local_write_lock);
     }
     free(store);

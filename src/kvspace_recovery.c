@@ -120,8 +120,8 @@ void recovery_repair_dead_writer(kvspace_t *store) {
     uint32_t holder = WRITE_LOCK_CLAIM(current);
     if (recovery_claim_alive(store, holder))
         return;
-    if (store_write_lock(store) == 0)
-        store_write_unlock(store);
+    if (index_enter(store, true) == KVSPACE_OK)
+        index_leave(store, true);
 }
 int store_write_lock(kvspace_t *store) {
     uint32_t mine = recovery_my_claim(store);
@@ -231,8 +231,15 @@ int index_enter(kvspace_t *store, bool writing) {
         uint64_t *readers = &store->header->slots[store->recovery_slot].readers;
         for (;;) {
             __atomic_add_fetch(readers, 1, __ATOMIC_SEQ_CST);
-            if (!__atomic_load_n(&store->header->write_lock, __ATOMIC_SEQ_CST))
-                break;
+            if (!__atomic_load_n(&store->header->write_lock, __ATOMIC_SEQ_CST)) {
+                if (!__atomic_load_n(&store->header->resource_change.phase, __ATOMIC_ACQUIRE))
+                    break;
+                __atomic_sub_fetch(readers, 1, __ATOMIC_SEQ_CST);
+                if (index_enter(store, true))
+                    return KVSPACE_BACKEND;
+                index_leave(store, true);
+                continue;
+            }
             __atomic_sub_fetch(readers, 1, __ATOMIC_SEQ_CST);
             for (unsigned spin = 0; __atomic_load_n(&store->header->write_lock, __ATOMIC_ACQUIRE); ++spin) {
                 if (spin == 4096) {
@@ -243,8 +250,11 @@ int index_enter(kvspace_t *store, bool writing) {
             }
         }
     }
-    if (!store_sync(store))
+    if (!store_sync(store)) {
+        if (writing && __atomic_load_n(&store->header->resource_change.phase, __ATOMIC_ACQUIRE))
+            recover_resource_change(store);
         return KVSPACE_OK;
+    }
     index_leave(store, writing);
     return KVSPACE_BACKEND;
 }

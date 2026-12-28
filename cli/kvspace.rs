@@ -47,6 +47,7 @@ const KVSPACE_FLOAT128_E15M112: c_int = 16;
 const KVSPACE_XVALUE_HEAD_LEN: usize = 16;
 const KVSPACE_STORAGE_NETWORK: u8 = 6;
 
+const KVSPACE_MANAGED: c_int = -1;
 const KVSPACE_MISSING: c_int = -2;
 const KVSPACE_INVALID: c_int = -22;
 
@@ -97,7 +98,7 @@ fn storage_address(address: &str, require_durable: bool) -> Result<Address, &'st
 macro_rules! storage_library {
     ($($field:ident: $symbol:ident($($argument:ident: $kind:ty),* $(,)?) $(-> $result:ty)?;)+) => {
         struct Storage {
-            _library: libloading::Library,
+            library: libloading::Library,
             handle: *mut c_void,
             durable: bool,
             $($field: unsafe extern "C" fn($($kind),*) $(-> $result)?,)+
@@ -127,7 +128,7 @@ macro_rules! storage_library {
                     if handle.is_null() {
                         fatal(&format!("无法打开 KVSpace，{}", std::io::Error::last_os_error()));
                     }
-                    Self { _library: library, handle, durable, $($field,)+ }
+                    Self { library, handle, durable, $($field,)+ }
                 }
             }
 
@@ -205,8 +206,30 @@ fn fail_operation(status: c_int, operation: &str) -> ! {
     fatal(&format!("{operation} 失败，错误码 {status}"));
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct ResourceBytes {
+    data: *const u8,
+    length: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ResourceSnapshot {
+    reclaimer: ResourceBytes,
+    allocation: ResourceBytes,
+    descriptor: ResourceBytes,
+    attributes: ResourceBytes,
+    storage: u8,
+}
+
+enum AttributeSource {
+    Shared(usize),
+    Snapshot(Vec<u8>),
+}
+
 struct RawHead {
-    offset: usize,
+    attributes: AttributeSource,
     body_len: u64,
     attrs_len: u16,
     total: u64,
@@ -227,12 +250,50 @@ fn check(status: c_int, operation: &str) {
     }
 }
 
+fn resource_head(store: &Storage, key: *const c_void, length: u64, anchor: *const KvspaceAnchor,
+                 format: c_int, with_attributes: bool) -> Option<RawHead> {
+    type ReadResource = unsafe extern "C" fn(*mut c_void, *const c_void, u64, *const KvspaceAnchor,
+        c_int, *mut ResourceSnapshot, *mut u8, u64, *mut u64) -> c_int;
+    let read = unsafe { store.library.get::<ReadResource>(b"kvspaceReadResource") }
+        .unwrap_or_else(|_| fatal("缺少 kvspaceReadResource"));
+    let mut resource = ResourceSnapshot::default();
+    let mut buffer = Vec::new();
+    loop {
+        let mut required = 0;
+        let data = if buffer.is_empty() { null_mut() } else { buffer.as_mut_ptr() };
+        let status = unsafe { read(store.handle, key, length, anchor, format, &mut resource,
+                                   data, buffer.len() as u64, &mut required) };
+        if status == KVSPACE_MISSING {
+            return None;
+        }
+        if with_attributes && required > buffer.len() as u64 {
+            buffer.resize(required as usize, 0);
+            continue;
+        }
+        check(status, "kvspaceReadResource");
+        let attributes = if with_attributes && resource.attributes.length > 0 {
+            unsafe { std::slice::from_raw_parts(resource.attributes.data, resource.attributes.length as usize) }.to_vec()
+        } else {
+            Vec::new()
+        };
+        return Some(RawHead {
+            attributes: AttributeSource::Snapshot(attributes),
+            body_len: resource.descriptor.length, attrs_len: resource.attributes.length as u16,
+            total: KVSPACE_XVALUE_HEAD_LEN as u64 + resource.descriptor.length + resource.attributes.length,
+            storage: resource.storage,
+        });
+    }
+}
+
 fn head(store: &Storage, key: *const c_void, length: u64, anchor: *const KvspaceAnchor,
-        format: c_int) -> Option<RawHead> {
+        format: c_int, with_attributes: bool) -> Option<RawHead> {
     let mut offset = 0;
     let status = unsafe { (store.resolve_offset)(store.handle, key, length, anchor, format, &mut offset) };
     if status == KVSPACE_MISSING {
         return None;
+    }
+    if !store.durable && status == KVSPACE_MANAGED {
+        return resource_head(store, key, length, anchor, format, with_attributes);
     }
     check(status, "head");
     let offset = offset as usize;
@@ -249,7 +310,8 @@ fn head(store: &Storage, key: *const c_void, length: u64, anchor: *const Kvspace
     if body_len > i32::MAX as u64 - metadata {
         fatal(&format!("值头的记录长度无效，offset={offset}"));
     }
-    Some(RawHead { offset, body_len, attrs_len, total: metadata + body_len, storage })
+    let attributes = AttributeSource::Shared(offset + KVSPACE_XVALUE_HEAD_LEN + body_len as usize);
+    Some(RawHead { attributes, body_len, attrs_len, total: metadata + body_len, storage })
 }
 
 fn print_attributes(store: &Storage, key: &str, value: RawHead) {
@@ -257,9 +319,11 @@ fn print_attributes(store: &Storage, key: &str, value: RawHead) {
         println!("{key}\t(no attr records)");
         return;
     }
-    let start = value.offset + KVSPACE_XVALUE_HEAD_LEN + value.body_len as usize;
-    let mut bytes = unsafe {
-        std::slice::from_raw_parts((store.xvalue_in_process_address)(store.handle).add(start), value.attrs_len as usize)
+    let mut bytes = match &value.attributes {
+        AttributeSource::Shared(start) => unsafe {
+            std::slice::from_raw_parts((store.xvalue_in_process_address)(store.handle).add(*start), value.attrs_len as usize)
+        },
+        AttributeSource::Snapshot(attributes) => attributes.as_slice(),
     };
     while let [tag, low, high, rest @ ..] = bytes {
         let length = u16::from_le_bytes([*low, *high]) as usize;
@@ -395,7 +459,7 @@ fn walk(store: &Storage, prefix: &str, recursive: bool, strict: bool) {
             path.pop();
             continue;
         }
-        match head(store, suffix.as_ptr().cast(), suffix.len() as u64, directory.origin.pointer(), KVSPACE_KEY_SEGMENTS) {
+        match head(store, suffix.as_ptr().cast(), suffix.len() as u64, directory.origin.pointer(), KVSPACE_KEY_SEGMENTS, false) {
             Some(value) => println!(
                 "{indent}{branch}{name}\tbodylen={}\tattrslen={}\tstorage={}",
                 value.body_len, value.attrs_len, value.storage
@@ -545,7 +609,7 @@ fn main() {
     match command.as_str() {
         "head" | "attr" => {
             for key in paths {
-                match head(store, key.as_ptr().cast(), key.len() as u64, null(), KVSPACE_TEXT_STRICT) {
+                match head(store, key.as_ptr().cast(), key.len() as u64, null(), KVSPACE_TEXT_STRICT, command == "attr") {
                     None => println!("{key}\t(nil)"),
                     Some(value) if command == "attr" => print_attributes(store, key, value),
                     Some(value) => println!(

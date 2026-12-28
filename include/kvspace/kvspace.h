@@ -18,6 +18,8 @@ enum {
     KVSPACE_MISSING = -ENOENT,
     KVSPACE_ANCHOR_INVALID = -ESTALE,
     KVSPACE_CAPACITY = -ENOBUFS,
+    KVSPACE_CONFLICT = -EEXIST,
+    KVSPACE_MANAGED = -EPERM,
     KVSPACE_NOT_INDEX = -ENOTDIR,
     KVSPACE_HAS_CHILDREN = -ENOTEMPTY,
     KVSPACE_BACKEND = -EIO
@@ -58,6 +60,23 @@ typedef struct {
     uint64_t data_capacity;
     uint64_t count, bytes, maximum, generation;
 } kvspace_listing_t;
+typedef struct {
+    const void *data;
+    uint64_t length;
+} kvspace_bytes_t;
+typedef struct {
+    kvspace_bytes_t reclaimer, allocation;
+} kvspace_resource_identity_t;
+typedef struct {
+    kvspace_resource_identity_t identity;
+    kvspace_bytes_t descriptor, attributes;
+    uint8_t storage;
+} kvspace_resource_t;
+typedef enum {
+    KVSPACE_RESOURCE_ABSENT, KVSPACE_RESOURCE_BOUND, KVSPACE_RESOURCE_PENDING
+} kvspace_resource_state_t;
+typedef int (*kvspace_resource_release_t)(void *context, const kvspace_resource_identity_t *identity);
+#define KVSPACE_RESOURCE_EXTENSION_RELEASE_SYMBOL "kvspaceResourceExtensionRelease"
 int kvspaceKeyEncode(const void *key, uint64_t length, const kvspace_anchor_t *anchor, kvspace_key_format_t format,
                      uint8_t *data, uint64_t capacity, uint64_t *out_length);
 int kvspaceKeyDecode(const void *key, uint64_t length, const kvspace_anchor_t *anchor, kvspace_key_format_t format,
@@ -94,6 +113,21 @@ int kvspaceAnchorOf(void *handle, const void *key, uint64_t length, const kvspac
                     kvspace_key_format_t format, kvspace_anchor_t *out_anchor);
 int kvspaceRealloc(void *handle, const void *key, uint64_t length, const kvspace_anchor_t *anchor,
                    kvspace_key_format_t format, uint64_t body_length, uint64_t attribute_length, uint64_t *out_offset);
+int kvspaceBindResource(void *handle, const void *key, uint64_t length, const kvspace_anchor_t *anchor,
+                        kvspace_key_format_t format, const kvspace_resource_t *resource,
+                        const kvspace_resource_identity_t *expected);
+int kvspaceReadResource(void *handle, const void *key, uint64_t length, const kvspace_anchor_t *anchor,
+                        kvspace_key_format_t format, kvspace_resource_t *resource,
+                        void *buffer, uint64_t capacity, uint64_t *out_length);
+int kvspaceSetResourceAttributes(void *handle, const kvspace_resource_identity_t *identity, kvspace_bytes_t attributes);
+int kvspaceResourceState(void *handle, const kvspace_resource_identity_t *identity, kvspace_resource_state_t *state);
+int kvspaceNextResourceRelease(void *handle, kvspace_bytes_t reclaimer, void *allocation,
+                               uint64_t capacity, uint64_t *out_length);
+int kvspaceAcknowledgeResourceRelease(void *handle, const kvspace_resource_identity_t *identity);
+int kvspaceRegisterResourceExtension(void *handle, kvspace_bytes_t reclaimer,
+                                     kvspace_resource_release_t release, void *context);
+int kvspaceLoadResourceExtension(void *handle, kvspace_bytes_t reclaimer, const char *library_path, void *context);
+int kvspaceUnregisterResourceExtension(void *handle, kvspace_bytes_t reclaimer);
 int kvspaceFree(void *handle, const void *key, uint64_t length, const kvspace_anchor_t *anchor,
                 kvspace_key_format_t format);
 int kvspaceMakeIndex(void *handle, const void *key, uint64_t length, const kvspace_anchor_t *anchor,

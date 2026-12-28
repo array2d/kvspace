@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 typedef struct kvspace kvspace_t;
-#define KVSPACE_MAGIC "kvspace-directory"
+#define KVSPACE_MAGIC "kvspace-bindings"
 #define KEY_REGION_SLAB_INITIAL (64UL * 1024 * 1024)
 #define KEY_REGION_RESERVE (1ULL << 36)
 #define VALUE_REGION_SIZE (1ULL << 39)
@@ -26,6 +26,14 @@ typedef struct {
 #define WRITE_LOCK_CLAIM(metadata) ((uint32_t)((metadata) >> 2))
 #define WRITE_LOCK_MAKE(state,claim_id) ((((uint32_t)(claim_id)) << 2) | (uint32_t)(state))
 typedef struct {
+    uint32_t phase, node;
+    uint64_t previous, replacement, previous_offset, replacement_offset;
+    uint64_t generation, parent_update;
+    uint32_t body_length;
+    uint16_t attribute_length;
+    uint8_t directory, operation;
+} resource_change_t;
+typedef struct {
     char magic[sizeof(KVSPACE_MAGIC)];
     uint64_t key_region_size, allocator_head_size, value_region_size;
     uint64_t used;
@@ -35,6 +43,8 @@ typedef struct {
     uint64_t list_generation;
     uint32_t claim_sequence, slot_limit;
     recovery_slot_t slots[RECOVERY_SLOT_COUNT];
+    uint32_t resource_index;
+    resource_change_t resource_change;
 } kvspace_header_t;
 #define KEY_REGION_OFFSET ((sizeof(kvspace_header_t) + 127u) & ~(size_t)127u)
 typedef struct {
@@ -50,7 +60,8 @@ struct kvspace {
     uint32_t process_id;
     uint32_t fork_generation;
     pthread_mutex_t local_write_lock;
-    pthread_mutex_t map_lock;
+    pthread_mutex_t local_state_lock;
+    struct resource_extension *extensions;
     uint32_t locks_initialized;
     uint8_t *keys;
 };
@@ -65,4 +76,6 @@ static inline void kvspace_cpu_relax(void) {
 }
 int store_sync(kvspace_t *store);
 int region_map(shared_memory_region_t *region, size_t size);
+void recover_resource_change(kvspace_t *store);
+void close_resource_extensions(kvspace_t *store);
 #endif

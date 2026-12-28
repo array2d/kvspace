@@ -34,6 +34,103 @@ Both `kvspaceFree` and `kvspaceDeleteTree` on `/` clear **all descendants**. The
 
 The absolute root has zero segments and encodes as two bytes, `80 00` in hexadecimal. This marker is valid only as a complete path without an anchor. An empty binary key requires an anchor and addresses that anchor itself, including when the anchor points to the root.
 
+## Managed external resources
+
+A process can delete a GPU tensor without loading a GPU driver. The resource owner first allocates and exports the tensor, then publishes a descriptor at a typed path. Deletion removes the binding and queues the exact allocation for its owner. A successful deletion means the release is recorded. The physical release may happen later.
+
+**Upgrade all processes together and use a fresh shared space.** The key region now holds a recovery journal and tagged bindings. Opening an older key region fails with `EINVAL`. Drain old workloads and migrate their data before retiring their files. The 96-byte index node and 16-byte XValue header are unchanged. This contract applies to shared memory.
+
+### Publish and open
+
+The public declarations are in [kvspace.h](include/kvspace/kvspace.h). Include [kvspace_xvalue.h](include/kvspace/kvspace_xvalue.h) for storage constants.
+
+- `kvspaceBindResource` takes the usual key, length, anchor and format, a `kvspace_resource_t` and an expected old identity. Use `NULL` for creation. An unbound slot or an empty inline directory marker, including a fresh root, accepts creation. To replace an owner, supply its full identity. Conflicts return `KVSPACE_CONFLICT`. A missing expected path returns `KVSPACE_MISSING`.
+- The reclaimer and allocation identifiers are nonempty binary strings. A provider must never reuse the pair, even after acknowledgement. A live or pending pair cannot be published twice in the same space. Keep a provider's allocation log until publication is certain. On failure, roll back only resources that were never handed over. Use `kvspaceResourceState` to distinguish `ABSENT`, `BOUND` and `PENDING` after an interrupted call. An absent record can also mean an already acknowledged release.
+- The XValue body contains the opaque descriptor. Its length is the descriptor size. Choose a non-inline storage medium and supply ordinary encoded attributes, including `langtype` at tag 1 when used. Storage alone never transfers ownership. Unmanaged descriptors remain byte-copyable.
+- `kvspaceReadResource` with a null buffer and zero capacity reports lengths, storage and required bytes. Provide a private buffer to receive a coherent copy of both identifiers, the descriptor and attributes under one read lock. Pointers in the result refer to that buffer. Retry with the reported size on `KVSPACE_CAPACITY`. A missing or unmanaged key returns `KVSPACE_MISSING`. Open the external mapping after the call. If revocation wins the race, the provider must report a stale mapping.
+- For a managed binding, `kvspaceResolveOffset` returns `KVSPACE_MANAGED`. Use `kvspaceSetResourceAttributes` with the current identity to replace attributes. The provider can mutate its external payload independently. Raw writes to the mapping cannot publish or transfer ownership. Processes with write access to the shared files must be trusted.
+
+### Release from the holder process
+
+Register a local function with `kvspaceRegisterResourceExtension(space, reclaimer, release, context)`, or pass a trusted library path to `kvspaceLoadResourceExtension(space, reclaimer, library_path, context)`. KVSpace loads that file locally and looks for the C symbol `int kvspaceResourceExtensionRelease(void *context, const kvspace_resource_identity_t *identity)`. No path is derived from shared data. Providers such as `deepx-heap-cuda` implement the adapter in their own libraries.
+
+One worker per registered reclaimer on the connection checks pending records. It invokes the function outside the index lock, acknowledges on zero and retries after a nonzero result. Return zero only after revocation or confirmation that this allocation is already gone. **Delivery is at least once.** Multiple holders or a crash after release can replay the same identity. Make revocation idempotent. Keep the callback and context alive until `kvspaceUnregisterResourceExtension` or `kvspaceClose` returns. Both wait for in-flight callbacks. Do not close or unregister the holder from its callback. Reconnect in child processes after a fork.
+
+For a provider with its own event loop, `kvspaceNextResourceRelease` copies a pending allocation identifier for one reclaimer. A null buffer with zero capacity probes its length. A short buffer returns `KVSPACE_CAPACITY`, an empty queue returns `KVSPACE_MISSING`, and reads never consume entries. Call `kvspaceAcknowledgeResourceRelease` with the complete pair after release. Repeated acknowledgements succeed. A live binding rejects acknowledgement. Never re-resolve a path to select a release target.
+
+Use a CUDA endpoint and allocation identifier to revoke an export. Closing existing mappings is a separate provider operation. For object storage, explicitly select the owned resource, such as a cache entry or one immutable object generation. Deleting an index entry alone grants no authority to delete a persistent object.
+
+### Two-process example
+
+Run this program with a fresh `shm:///absolute/path` as its only argument. The parent owns a simulated device allocation. The child deletes the key while the holder is offline. Registering later drains the pending release and prints `live=0`.
+
+```c
+#include <kvspace/kvspace.h>
+#include <kvspace/kvspace_xvalue.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int release(void *context, const kvspace_resource_identity_t *identity) {
+    uint64_t number;
+    if (identity->allocation.length != sizeof number)
+        return -1;
+    memcpy(&number, identity->allocation.data, sizeof number);
+    if (number != 42)
+        return -1;
+    *(int *)context = 0;
+    return 0;
+}
+
+int main(int count, char **arguments) {
+    if (count != 2)
+        return 1;
+    void *space = kvspaceConnect(arguments[1]);
+    int live = 1;
+    uint64_t number = 42;
+    uint8_t attributes[] = {1, 3, 0, 'g', 'p', 'u'};
+    kvspace_resource_t resource = {
+        .identity = {{"mock", 4}, {&number, sizeof number}},
+        .descriptor = {"handle", 6}, .attributes = {attributes, sizeof attributes},
+        .storage = KVSPACE_STORAGE_DEVICE_MEMORY
+    };
+    const char key[] = "/model/weight";
+    if (!space || kvspaceBindResource(space, key, sizeof key - 1, NULL, KVSPACE_TEXT_STRICT, &resource, NULL))
+        return 1;
+    pid_t child = fork();
+    if (!child) {
+        void *other = kvspaceConnect(arguments[1]);
+        int failed = !other || kvspaceFree(other, key, sizeof key - 1, NULL, KVSPACE_TEXT_STRICT);
+        _exit(failed);
+    }
+    int status;
+    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
+        return 1;
+    kvspace_bytes_t reclaimer = resource.identity.reclaimer;
+    if (kvspaceRegisterResourceExtension(space, reclaimer, release, &live))
+        return 1;
+    kvspace_resource_state_t state;
+    do {
+        if (kvspaceResourceState(space, &resource.identity, &state))
+            return 1;
+        if (state == KVSPACE_RESOURCE_PENDING)
+            usleep(1000);
+    } while (state == KVSPACE_RESOURCE_PENDING);
+    kvspaceClose(space);
+    printf("live=%d\n", live);
+    return live || state != KVSPACE_RESOURCE_ABSENT;
+}
+```
+
+### Commit and recovery
+
+A managed slot refers to a shared control record reserved at publication. The record stores the binary identity independently of the reusable XValue. Unlinking needs no new allocation. Pending records have their own reclaimer index. Ordinary lookups never invoke extensions. A released identity survives connection closure and process exit as long as the shared files survive.
+
+The writer stages a complete XValue and records one change under the index write lock. The atomic transition from prepared to committed is the commit point. After a writer dies, the next index operation takes the write lock before admitting readers, discards a prepared change or completes a committed change. Replay writes the same slot, ancestor counts and release links. Recovery applies to individual bindings, including changes inside a tree operation. A tree operation interrupted by process death can be partially complete. This protocol does not cover power loss or transactions with external storage.
+
+`kvspaceFree` and `kvspaceDeleteTree` retire only removed owners. Clearing the root preserves its binding. `kvspaceRealloc` retires the old owner even when the offset stays the same. Copying a managed source fails with `KVSPACE_MANAGED`, including a managed member of a source tree. Self-copy is a no-op. Copying ordinary data over a managed target retires the replaced owners. See the [multiprocess tests](tests/shm/test_resource.c) for failure injection and retry cases.
+
 ## Fixed-length array keys
 
 An array occupies **one path segment**. For example, the instruction at row 0, column −1 has the strict path `/lib/sum/.text/@[2]int32:0,-1`. Given the anchor for `/lib/sum/.text/`, a caller can look up that instruction directly from two integers.
