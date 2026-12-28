@@ -21,16 +21,16 @@
 \input{sections/results}
 \begin{document}
 \title[Typed Coordinates in KVSpace]{Typed Coordinates in a Shared-Memory Namespace}
-\subtitle{Directory Enumeration and Relative Lookup in KVSpace}
+\subtitle{Point Indexing and Directory Enumeration in KVSpace}
 \author{miaobyte}
 \renewcommand{\shortauthors}{miaobyte}
 \begin{abstract}
-An interpreter can look up a known coordinate using two integers, but a second process may need to discover both the name and its type from a shared directory.
-KVSpace makes a fixed-length array one path component and returns the same typed descriptor from enumeration that relative lookup accepts.
+An interpreter can index an instruction by row and column, while an inspector in another process may need to discover which coordinates exist.
+KVSpace uses a fixed-length array as one path component so that a single directory indexes complete coordinates and enumeration returns the typed descriptors that relative lookup accepts.
 Replaying \TotalVisits{} observed instruction and parameter lookups from four KVLang programs on one host, we measure median costs of \ArrayRange{}\,ns for a locally constructed array, \DecimalRange{}\,ns for direct decimal conversion and lookup, and \PackRange{}\,ns for a packed word with a shared schema.
 In a separate two-process handoff that includes discovering and checking 32 new bindings, a frame takes a median 17.7 microseconds with arrays and 16.7 with packed words.
 \end{abstract}
-\keywords{typed keys, shared memory, hierarchical namespaces, directory enumeration, language runtimes}
+\keywords{fixed-length array keys, point indexes, shared memory, hierarchical namespaces, directory enumeration, language runtimes}
 \setlength{\emergencystretch}{1.5em}
 \maketitle
 \raggedbottom

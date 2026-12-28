@@ -28,6 +28,11 @@ sharing a value. These properties allow a reader to discover the two
 bindings independently even when the reader maps the store at a
 different virtual address.
 
+This choice also determines what a directory indexes. A matrix
+worker may request a single block, while a scheduler needs every
+block in a row. We compare the enumeration work of the two layouts
+in \S\ref{sec:point} and time point queries in \S\ref{sec:grid}.
+
 This paper studies that choice in the released KVSpace
 implementation~\cite{kvspace}. We ask three questions.
 

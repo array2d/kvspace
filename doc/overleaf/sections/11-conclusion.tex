@@ -1,8 +1,11 @@
 \section{Conclusion}
 
-An integer array lets a directory expose a complete coordinate as
-one typed name. A reader can use a listed, bound member directly
-while the directory is stable. On the four KVLang traces this
+Choose the directory boundary according to what readers enumerate.
+Keep a row as a directory when readers need its columns together.
+Use a fixed-length array for axes looked up together when readers
+need the full set of occupied coordinates. A reader can reuse a
+listed, bound member directly while the directory is stable.
+On the four KVLang traces a locally constructed pair
 avoids decimal construction and approaches the lookup cost of a
 packed word. Packing remains attractive when the schema is fixed,
 especially for large directories of distinct names. When names
