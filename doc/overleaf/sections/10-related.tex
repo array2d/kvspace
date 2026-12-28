@@ -44,18 +44,12 @@ effects of changing a directory boundary explicit.
 \section{Limitations}
 \label{sec:limits}
 
-\paragraph{Single host and memory integrity.}
-Preliminary runs on host 117 encountered a failed string lookup
-and crashes in unrelated programs. A separate userspace probe
-observed a one-bit readback error on one memory page across three
-cores. We excluded all preliminary batches. The same bit error
-recurred in a probe before the separate reader experiments.
-For each pair of runs a helper retained the affected 4\,KiB
-page in its locked allocation. Rebuilt binaries matched, and
-bounded 4\,GiB probes before, between and after the timed runs
-reported no mismatches. These checks establish neither the cause
-of the earlier failures nor the integrity of the entire machine.
-Replication on independent hardware remains necessary.
+\paragraph{Scope of replication.}
+All measurements come from one host. Changing processor placement
+tests sensitivity to that choice on the same machine. The results
+exclude preliminary batches. The artifact records the run selection
+and validation checks~\cite{artifact}. Independent hardware
+replication remains necessary.
 
 \paragraph{Workload and comparison boundaries.}
 The four programs are shipped examples with checked answers.

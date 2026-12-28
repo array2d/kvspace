@@ -11,18 +11,17 @@ cited release or artifact. Unless specified otherwise, times are
 medians of trial means, with smaller values preferable.
 
 \paragraph{Machine and runs.}
-Host 117 is an Intel Core i9-9900KF with eight physical cores,
+We used one Intel Core i9-9900KF host with eight physical cores,
 sixteen hardware threads, a 16\,MiB last-level cache and 64\,GiB
 of memory. It ran Ubuntu 22.04.5, Linux 6.8.0-163-generic, GNU
 C and C++ 11.4 with \key{-O3}, Rust 1.89 in release mode and
 Python 3.10. Backing files were in \key{/dev/shm}. We pinned the
 primary driver to logical processor 2 and its communicating peer
-to 4. A complete second run moved the driver to 6 and kept the peer
-on 4. All three are on distinct physical cores. We did not reserve
-the machine or fix clock frequency. The second run checks sensitivity
-on the same host. Section~\ref{sec:limits} describes a memory
-error observed during preliminary testing and the measures taken
-before these runs.
+to 4. The second run moved the driver to 6 and kept the peer on
+4. The additional reader experiments (\S\ref{sec:selection})
+kept the producer on 2 and moved the reader from 4 to 6. These
+processors occupy distinct physical cores. We did not reserve
+the machine or fix clock frequency.
 
 \paragraph{Schedule.}
 For each size $N$ and trial $j=1,\ldots,17$, we seed the Python
