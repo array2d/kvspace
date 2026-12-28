@@ -1,12 +1,75 @@
 \section{Related work}
+\label{sec:related}
 
-\paragraph{Typed names.}
-FoundationDB's tuple layer encodes typed components into an ordered byte string and supports prefix ranges~\cite{foundation}. It offers a useful way to distinguish structures such as a numeric identifier followed by a field name. KVSpace uses typed components as independently indexed children. Its binary input need not preserve numeric sort order, and a parent can enumerate the next components directly. Exact term equality in ETS~\cite{ets} is another precedent for avoiding accidental numeric coercion. SQLite and Tarantool illustrate why a declaration that an index accepts several types is insufficient to specify its equality relation~\cite{sqlite,tarantool}.
+\paragraph{Names and relative lookup.}
+The Linux pathname cache associates a parent and a component
+name with a directory entry. A file descriptor for a directory
+can serve as the starting point for a relative operation such
+as \key{openat}~\cite{dcache,relative}. This distinction matters
+when describing a KVSpace anchor. Its role resembles a reusable
+starting point. An inode describes a filesystem object, and an
+open descriptor can keep an object referenced. A KVSpace anchor
+neither keeps a binding alive nor grants access rights. The
+epoch check detects a stale directory in the same live store.
+Boost.Interprocess documents how relative pointers survive
+different mapping addresses~\cite{boost}. KVSpace instead uses
+offsets relative to a region base, with validity managed
+separately from address translation.
 
-\paragraph{Relative access.}
-Linux pathname lookup consults cached directory entries keyed by parent and component~\cite{dcache}. A directory file descriptor lets \key{openat} start from an already resolved directory~\cite{relative}. These interfaces motivate a distinction between locating a parent and naming an object below it. The KVSpace anchor identifies one directory binding within a store. Releasing that binding invalidates the anchor, whereas a held file descriptor has its own reference lifetime. An inode alone does not encode the parent and component relationship.
+\paragraph{Tuples and native keys.}
+The FoundationDB tuple layer encodes typed fields into ordered
+bytes~\cite{foundation}. A tuple-aware application can recover
+these fields. ETS supports native term keys, and Tarantool and
+SQLite support composite indexes~\cite{ets,tarantool,sqlite}.
+Our question concerns a particular interface boundary. Can the
+consumer obtain a typed child, including its leaf or directory
+kind, from the parent and pass it directly back to the same
+resolver? Section~\ref{sec:handoff} also measures a consumer
+that explicitly decodes a compact representation.
 
-\paragraph{Index layout and lifetime.}
-ART adapts its branch representation to the number of distinct next bytes~\cite{art}. KVSpace uses that property for the string pool and a separate choice of chain or hash buckets for a directory. The distinction matters for scalar keys, which never enter the name pool. Address-independent offsets solve relocation across mappings~\cite{boost}. Safe concurrent reclamation is a separate problem, addressed in other designs by mechanisms such as hazard pointers~\cite{hazard}. Our frame protocol instead establishes an explicit end to direct access before release.
+\paragraph{In-memory indexes.}
+The adaptive radix tree reduces space for sparse branches by
+selecting node layouts according to fanout~\cite{art}. KVSpace
+applies this idea to interning, leaving parent-local lookup to
+sibling chains and hash buckets. Masstree divides variable-length
+keys into fixed-size slices and uses optimistic reads in a
+concurrent ordered index~\cite{masstree}. A slice boundary need
+not correspond to an application directory. Our byte-key controls
+use libart and libcuckoo, while the grid experiment makes the
+effects of changing a directory boundary explicit.
 
-The contribution here is the combination of segment-level identity, direct typed enumeration and relative allocation, together with measurements separating the costs of those choices. Numeric keys, relative lookup and string interning all have prior uses.
+\section{Limitations}
+\label{sec:limits}
+
+\paragraph{Single host and memory integrity.}
+Preliminary runs on host 117 encountered a failed string lookup
+and crashes in unrelated programs. A separate userspace probe
+observed a one-bit readback error on one memory page across three
+cores. We excluded all preliminary batches. A helper retained
+the affected 4\,KiB page in its own locked allocation during both
+reported runs. We checked rebuilt binaries and obtained zero
+mismatches on bounded 4\,GiB probes before, between and after the
+runs. Neither the direct cause of each failure nor the integrity
+of the rest of the machine is established. The second run on a
+different core checks repeatability on this host only. Independent
+hardware replication remains necessary.
+
+\paragraph{Workload and comparison boundaries.}
+The four programs are shipped examples with checked answers.
+They do not constitute a production workload. Observed visits
+cover instruction and parameter directories. Replays exclude
+stack churn, scheduling and user data. We implement alternative
+keys only in the replay driver. The synthetic grid stresses
+successful lookups with a repeated permutation. Negative queries,
+long random paths and skewed large populations may behave
+differently. The external comparisons mix languages and execution
+models and cover only their common point operation.
+
+\paragraph{Concurrency and failures.}
+The two-process protocol assumes cooperative clients using the
+same live store and a compatible machine representation. It
+does not test many writers, untrusted peers, cross-machine
+communication or durable storage. We exercise stale anchors and
+coordinated deletion. We do not establish safe use of escaped
+offsets, atomic multi-call updates, or recovery after a process
+dies while publishing a frame.

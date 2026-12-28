@@ -1,207 +1,251 @@
-#!/usr/bin/env python3
-"""kvspace benchmark harness：跑 Q1–Q4 四组负载，产出一份 CSV。
-
-只写 CSV，不画图、不生成 LaTeX——后者是 tools/export_latex.py 的职责。
-这样「测」与「呈现」分开：改表格样式不用重跑，改负载不用动表格脚本。
-
-CSV 列约定见 result/csv/SCHEMA.md。本 harness 产 suite=kvspace 的行。
-
-设计约束（与论文 08 章一致）：
-- 缺失的对照实现写 `notes=skipped: <原因>`，**不产伪造行**；
-- 每组至少 REPEAT 次独立重复，取分位时合并全部样本（不取各次最优）；
-- 计时前预热 WARMUP 次，预热不计入统计；
-- 数值一律来自实测；拿不到就整行不写，让导出侧显示 TODO(实测)。
-
-用法：
-    python3 benchmark/run.py --suite q1
-    python3 benchmark/run.py --suite q1,q3 --repeat 5
-    python3 benchmark/run.py --list
-"""
 import argparse
+import array
 import csv
+import datetime
 import os
-import platform
-import socket
+import random
+import struct
 import subprocess
 import sys
-import time
-from datetime import datetime, timezone
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-KVLANG_ROOT = ROOT.parent
-RESULT_DIR = ROOT / "result" / "csv"
 
-                                         
-REPEAT = 3
-WARMUP = 100
-
-                                                  
-VALUE_SIZES = (1, 8, 64, 4096)
-DEPTHS = (1, 4, 8)
-THREADS = (1, 4, 16)
-DIRS = (1, 8)
-
-FIELDS = ["suite", "implementation", "workload", "metric", "value", "unit",
-          "version", "timestamp", "notes",
-          "value_size", "key_depth", "threads", "percentile"]
-
-
-def utc_now():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def stamp():
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+def workloads(count, comparisons):
+    for kind in ("string", "uint64", "mixed"):
+        formats = ["segments", "binary", "strict"]
+        if kind == "string":
+            formats.append("literal")
+        for representation in formats:
+            for origin in ("root", "anchor"):
+                action = "directory" if representation == "segments" and origin == "anchor" else "lookup"
+                yield "KVSpace", kind, representation, origin, action
+    yield "KVSpace", "tagged", "segments", "anchor", "directory"
+    for origin in ("idle", "scanning"):
+        yield "KVSpace", "mixed", "segments", origin, "scan"
+    if count == 32:
+        for origin in ("root", "reader", "anchor", "cached"):
+            yield "KVSpace", "mixed", "segments", origin, "exchange"
+        for kind in ("array", "packed", "opaque"):
+            for mode in ("once", "repeat", "cached"):
+                yield "KVSpace", kind, "segments", mode, "discover"
+    for implementation in comparisons:
+        representation = "binary" if implementation in ("libart", "libcuckoo") else "native"
+        yield implementation, "mixed", representation, "anchor", "lookup"
 
 
-def version():
-    """被测实现的版本：优先 git describe，取不到就 unknown（不猜）。"""
-    out = subprocess.run(["git", "-C", str(KVLANG_ROOT), "describe", "--tags",
-                          "--always", "--dirty"], capture_output=True, text=True)
-    return out.stdout.strip() or "unknown"
+representations = ("array", "bracket", "packed", "dense-array", "dense-bracket", "stack", "pack",
+                   "decimal", "format", "opaque", "split", "binary", "strict")
+single_level = ("array", "bracket", "packed", "opaque")
 
 
-def env_note():
-    """环境指纹：同一条 CSV 里的数字只有配上这些才有意义。"""
-    return (f"cpu={platform.processor() or 'unknown'};"
-            f"cores={os.cpu_count()};"
-            f"host={socket.gethostname()};"
-            f"python={platform.python_version()}")
+def grid_cases(count, comparisons):
+    for name in representations:
+        action = "directory" if name in single_level else "lookup"
+        yield "KVSpace", "grid", name, "anchor", action
+    if count == 4096:
+        for width in range(1, 13):
+            yield "KVSpace", "grid", f"width{width}", "anchor", "directory"
+    for implementation in comparisons:
+        name = "pair" if implementation == "variant" else implementation
+        representation = "binary" if name in ("libart", "libcuckoo") else "native"
+        yield name, "grid", representation, "anchor", "lookup"
 
 
-def quantile(samples, q):
-    """最近秩法取分位。samples 必须非空。"""
-    ordered = sorted(samples)
-    if not ordered:
-        return None
-    index = int(round(q * (len(ordered) - 1)))
-    return ordered[max(0, min(index, len(ordered) - 1))]
+def execute(options, temporary, trace, count, case, operations, parents, interpreter):
+    implementation, kind, representation, origin, action = case
+    tools = options.tools
+    source = trace
+    expected = {action}
+    if action == "directory":
+        expected = {"lookup", "growth", "create", "list", "free"}
+    if action == "discover":
+        expected = {"exchange", "enumerate", "first"}
+    if action == "scan":
+        expected = {"mutation50", "mutation99"}
+    if action == "call":
+        command = interpreter
+    elif implementation == "KVSpace":
+        if options.suite == "mixed":
+            command = [tools / "measure", kind, representation, origin, count, operations, action, options.reader]
+        else:
+            source = temporary / "coordinates"
+            command = [tools / "measure", representation, "coordinates", origin, count, operations, action, parents]
+            expected.add("growth")
+    elif implementation == "ETS":
+        command = ["erl", "+S", "1:1", "-noshell", "-pa", tools, "-run", "typed_term_index", "main",
+                   count, trace, kind]
+    elif implementation.startswith("Tarantool"):
+        command = ["tarantool", Path(__file__).resolve().with_name("typed_scalar_index.lua"),
+                   count, trace, implementation.split("-")[1], kind]
+    else:
+        command = [tools / "compare", implementation, count, operations, kind]
+    with tempfile.TemporaryDirectory(dir=temporary) as directory, source.open("rb") as stream:
+        result = subprocess.run(["taskset", "-c", str(options.writer), *map(str, command)],
+                                cwd=directory, stdin=stream, text=True, stdout=subprocess.PIPE,
+                                check=True, timeout=120)
+    for line in result.stdout.splitlines():
+        operation, iterations, elapsed = line.split(",")
+        expected.remove(operation)
+        if operation in ("lookup", "exchange", "enumerate", "first", "call") and int(iterations) != operations:
+            raise ValueError(line)
+        if int(iterations) <= 0 or int(elapsed) <= 0:
+            raise ValueError(line)
+        yield operation, int(iterations), int(elapsed)
+    if expected:
+        raise ValueError(expected)
 
 
-def emit(writer, *, implementation, workload, metric, value, unit,
-         notes="", value_size="", key_depth="", threads="", percentile="-"):
-    writer.writerow({
-        "suite": "kvspace",
-        "implementation": implementation,
-        "workload": workload,
-        "metric": metric,
-        "value": value,
-        "unit": unit,
-        "version": version(),
-        "timestamp": utc_now(),
-        "notes": notes,
-        "value_size": value_size,
-        "key_depth": key_depth,
-        "threads": threads,
-        "percentile": percentile,
-    })
+def measure(options, output, temporary, trial, count, order, cases, generator, seed,
+            coordinates=(), interpreter=None):
+    trace = temporary / "order"
+    with trace.open("wb") as destination:
+        order.tofile(destination)
+    parents = 0
+    if coordinates:
+        parents = len({key[0] for key in coordinates})
+        if len(set(coordinates)) != count or set(order) != set(range(count)):
+            raise ValueError("trace did not cover the coordinate set")
+        with (temporary / "coordinates").open("wb") as destination:
+            for key in coordinates:
+                destination.write(struct.pack("<Iii", *key))
+            order.tofile(destination)
+    generator.shuffle(cases)
+    for case in cases:
+        implementation, kind, representation, origin, action = case
+        operations = len(order)
+        if action in ("exchange", "discover"):
+            operations = options.frames
+        if action == "call":
+            operations = interpreter[4]
+        records = execute(options, temporary, trace, count, case, operations, parents, interpreter)
+        for operation, iterations, elapsed in records:
+            timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            unit = {"list": "ns/list", "exchange": "ns/frame", "enumerate": "ns/frame",
+                    "first": "ns/frame", "growth": "bytes/member",
+                    "call": "ns/call"}.get(operation, "ns/op")
+            metric = {"mutation50": "p50", "mutation99": "p99", "growth": "growth"}.get(operation, "mean")
+            depth = 2 if action == "scan" or representation == "split" else 1
+            if origin == "root" or action in ("exchange", "discover"):
+                depth = 5
+            output.writerow([options.suite, implementation, operation, metric, elapsed / iterations,
+                             unit, options.version, timestamp, f"seed={seed}", "-" if action == "call" else 8,
+                             "-" if action == "call" else depth, 2 if action in ("exchange", "discover", "scan") else 1,
+                             metric[1:] if metric.startswith("p") else "-", trial, count, kind,
+                             representation, origin, iterations, elapsed])
+        sys.stdout.flush()
 
 
-def suspended(reason):
-    """某个对照实现跑不了：按 SCHEMA 写 skipped，不产数值行。
-
-    这不是「跑出 0」，所以**不能**写成 value=0——那会把「没测」说成「测出来是零」。
-    """
-    print(f"skip: {reason}", file=sys.stderr)
-
-
-def suite_q1(writer, args):
-    """Q1：小值（8 字节）单次写入的端到端成本。
-
-    只测 kvspace 自身。其他实现（文件系统 / Redis / mmap+哈希）由各自的驱动提供，
-    本 harness 不做——把它们塞进来会让「被测对象」与「对照组」混在一个脚本里，
-    改对照组就要动被测脚本。
-    """
-    driver = KVLANG_ROOT / "bin" / "kvlangrun"
-    if not driver.exists():
-        suspended(f"{driver} 不存在")
-        emit(writer, implementation="kvspace", workload="write-8B",
-             metric="p50", value="", unit="ns",
-             notes="skipped: driver not built", value_size="8", threads="1")
-        return
-    suspended("Q1 驱动接线待实现（需要 kvlangrun 的 write 子命令）")
-    emit(writer, implementation="kvspace", workload="write-8B",
-         metric="p50", value="", unit="ns",
-         notes="skipped: driver wiring not implemented",
-         value_size="8", threads="1")
+programs = {
+    "gcd": (0, [48, 18], 6, 2048, ["gcd"]),
+    "fib": (10, [10], 55, 32, ["fib", "fibonacci_arguments"]),
+    "nqueens": (6, [0, 0, 0, 63], 4, 16, ["nq", "finish_placement"]),
+    "iops": (500, [500], 500, 16, ["iops", "increment_counters"]),
+}
 
 
-def suite_q2(writer, args):
-    """Q2：地址稳定性（布尔）与零拷贝读收益。"""
-    suspended("Q2 驱动接线待实现")
-    for case in ("address-stable-after-grow", "zero-copy-64B", "zero-copy-4096B"):
-        emit(writer, implementation="kvspace", workload=case,
-             metric="value", value="", unit="",
-             notes="skipped: driver wiring not implemented")
+def capture(options, program, prepared, directory):
+    scale, inputs, expected, calls, functions = programs[program]
+    root = options.kvlang
+    layout = root / "bin/kvlanglayout"
+    kernels = sorted(path.relative_to(root) for path in (root / "rwkernel").rglob("_*.c"))
+    address = "shm://" + str(directory / "store")
+    source = prepared / "cases" / program / (program + ".kv") if scale else root / "tutorial/runtimec/06-algo/gcd.kv"
+    subprocess.run([layout, "rwkernel", address, "clang", *kernels], check=True,
+                   stdout=subprocess.DEVNULL, cwd=root)
+    subprocess.run([layout, "/dev/stdin", address], input=source.read_text().replace("__SCALE__", str(scale)),
+                   check=True, text=True, stdout=subprocess.DEVNULL, cwd=root)
+    arguments = [address, functions[0], expected, 1, len(inputs), *inputs, *functions]
+    raw = subprocess.check_output([options.tools / "observe", *map(str, arguments)], text=True)
+    coordinates, reads = [], array.array("I")
+    for row in csv.reader(raw.splitlines()):
+        if row[0] == "slot":
+            coordinates.append(tuple(map(int, row[1:])))
+        elif row[0] == "read":
+            reads.append(int(row[1]))
+        else:
+            raise ValueError(row)
+    if {key[0] for key in coordinates} != set(range(2 * len(functions))):
+        raise ValueError(program)
+    arguments[3] = calls
+    return coordinates, reads, [options.tools / "interpret", *arguments]
 
 
-def suite_q3(writer, args):
-    """Q3：线程数 × 目录数下的 create/delete 吞吐与延迟。"""
-    suspended("Q3 驱动接线待实现")
-    for threads in THREADS:
-        for dirs in DIRS:
-            emit(writer, implementation="kvspace",
-                 workload=f"create-delete/t={threads}/d={dirs}",
-                 metric="ops_per_second", value="", unit="ops/s",
-                 notes="skipped: driver wiring not implemented",
-                 threads=str(threads), key_depth=str(dirs))
-
-
-def suite_q4(writer, args):
-    """Q4：崩溃恢复三态（值正确 / 值缺失 / 值不可解释）。"""
-    suspended("Q4 驱动接线待实现")
-    for scenario in ("kill-9-then-reopen", "restart-process", "restart-machine"):
-        for metric in ("correct", "missing", "unreadable"):
-            emit(writer, implementation="kvspace", workload=scenario,
-                 metric=metric, value="", unit="count",
-                 notes="skipped: driver wiring not implemented")
-
-
-SUITES = {"q1": suite_q1, "q2": suite_q2, "q3": suite_q3, "q4": suite_q4}
+def run_language(options, output, traces, prepared):
+    subprocess.run([sys.executable, "-B", options.kvlang / "benchmark/run.py", "--prepare", prepared], check=True)
+    traces.writerow(["program", "event", "index", "values"])
+    for name in programs:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as temporary:
+            directory = Path(temporary)
+            slots, reads, interpreter = capture(options, name, prepared, directory)
+            with tempfile.TemporaryDirectory(dir=directory) as repeat:
+                if capture(options, name, prepared, Path(repeat))[:2] != (slots, reads):
+                    raise ValueError(f"two executions disagreed for {name}")
+            for index, slot in enumerate(slots):
+                traces.writerow([name, "slot", index, " ".join(map(str, slot))])
+            for start in range(0, len(reads), 128):
+                traces.writerow([name, "read", start, " ".join(map(str, reads[start:start + 128]))])
+            repetitions = (options.operations + len(reads) - 1) // len(reads)
+            for trial in range(1, options.repeat + 1):
+                seed = 127533 + trial * 100000 + len(slots)
+                cases = [("KVSpace", name, key, "anchor", "lookup") for key in representations]
+                cases.append(("KVLang", name, "array", "runtime", "call"))
+                measure(options, output, directory, trial, len(slots), reads * repetitions, cases,
+                        random.Random(seed), seed, slots, interpreter)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="kvspace benchmark harness")
-    parser.add_argument("--suite", default="q1,q2,q3,q4",
-                        help="逗号分隔，取值 q1/q2/q3/q4")
-    parser.add_argument("--repeat", type=int, default=REPEAT)
-    parser.add_argument("--warmup", type=int, default=WARMUP)
-    parser.add_argument("--list", action="store_true", help="列出 suite 后退出")
-    parser.add_argument("--no-write", action="store_true", help="只跑不落盘")
-    args = parser.parse_args()
-
-    if args.list:
-        for name, func in SUITES.items():
-            print(f"{name}: {func.__doc__.splitlines()[0].strip()}")
-        return 0
-
-    names = [n.strip() for n in args.suite.split(",") if n.strip()]
-    unknown = [n for n in names if n not in SUITES]
-    if unknown:
-        print(f"unknown suite: {unknown}", file=sys.stderr)
-        return 2
-
-    ver = version()
-    out_path = RESULT_DIR / f"results-kvspace-{ver}-{stamp()}.csv"
-    RESULT_DIR.mkdir(parents=True, exist_ok=True)
-    if not args.no_write:
-        with out_path.open("w", newline="", encoding="utf-8") as handle:
-            handle.write(f"# generated by benchmark/run.py at {utc_now()} "
-                         f"version={ver}\n")
-            handle.write(f"# {env_note()}\n")
-            writer = csv.DictWriter(handle, fieldnames=FIELDS)
-            writer.writeheader()
-            for name in names:
-                SUITES[name](writer, args)
-        print(f"→ {out_path}")
-    else:
-        writer = csv.DictWriter(open(os.devnull, "w", newline=""), fieldnames=FIELDS)
-        for name in names:
-            SUITES[name](writer, args)
-        print("(no-write)")
-    return 0
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tools", type=Path, required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--writer", type=int, required=True)
+    parser.add_argument("--reader", type=int, required=True)
+    parser.add_argument("--repeat", type=int, default=17)
+    parser.add_argument("--counts", nargs="+", type=int, default=[32, 4096, 65536])
+    parser.add_argument("--operations", type=int, default=262144)
+    parser.add_argument("--frames", type=int, default=2000)
+    parser.add_argument("--comparisons", nargs="*", default=[],
+                        choices=["ETS", "SQLite", "Tarantool-hash", "Tarantool-tree", "variant", "libart", "libcuckoo"])
+    parser.add_argument("--suite", choices=["mixed", "grid", "kvlang"], default="mixed")
+    parser.add_argument("--kvlang", type=Path)
+    parser.add_argument("--trace-output", type=Path)
+    options = parser.parse_args()
+    options.tools = options.tools.resolve()
+    if sys.byteorder != "little" or array.array("I").itemsize != 4:
+        parser.error("the trace requires little-endian 32-bit unsigned integers")
+    if options.reader == options.writer or options.frames < 1 or options.repeat < 1:
+        parser.error("choose distinct processors and positive trial counts")
+    if any(count <= 0 or count % 2 or options.operations < count or options.operations % count
+           for count in options.counts):
+        parser.error("each even member count must divide the number of operations")
+    if not set([options.writer, options.reader]) <= os.sched_getaffinity(0):
+        parser.error("both processors must be available")
+    output = csv.writer(sys.stdout, lineterminator="\n")
+    output.writerow("suite implementation workload metric value unit version timestamp notes value_size key_depth threads percentile trial count kind format origin iterations raw_total".split())
+    if options.suite == "kvlang":
+        if not options.kvlang or not options.trace_output:
+            parser.error("supply --kvlang and --trace-output")
+        options.kvlang = options.kvlang.resolve()
+        with tempfile.TemporaryDirectory() as prepared, options.trace_output.open("w") as stream:
+            run_language(options, output, csv.writer(stream, lineterminator="\n"), Path(prepared))
+        return
+    for trial in range(1, options.repeat + 1):
+        for count in options.counts:
+            seed = 127533 + trial * 100000 + count
+            generator = random.Random(seed)
+            permutation = list(range(count))
+            generator.shuffle(permutation)
+            order = array.array("I", permutation) * (options.operations // count)
+            coordinates = []
+            cases = workloads
+            if options.suite == "grid":
+                cases = grid_cases
+                columns = (0, -1, -2, 1)
+                coordinates = [(0, index // 4 + 1, columns[index % 4]) for index in range(count)]
+            with tempfile.TemporaryDirectory(dir="/dev/shm") as temporary:
+                measure(options, output, Path(temporary), trial, count, order,
+                        list(cases(count, options.comparisons)), generator, seed, coordinates)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

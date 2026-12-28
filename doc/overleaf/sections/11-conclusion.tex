@@ -1,3 +1,24 @@
 \section{Conclusion}
 
-A typed path gives a shared-memory client a precise answer to a practical question. After enumerating a directory, it can address the same bound member without guessing how another process printed the name. In the measured mixed directory, carrying the type in each node reduced storage growth and mutation time compared with application-level string tags. ETS led the native point comparisons. Directory reuse paid off in a two-process frame, and a short-lived offset cache helped further. Continuous scans exposed the main limit of this design for concurrent use. Reducing the interval during which enumeration excludes unrelated writers is a concrete next step.
+An integer array lets a directory expose a complete coordinate as
+one typed name. A reader can use a listed, bound member directly
+while the directory is stable. On the four KVLang traces this
+avoids decimal construction and approaches the lookup cost of a
+packed word. Packing remains attractive when the schema is fixed,
+especially for large directories of distinct names. When names
+repeat across parents, interning reduces the extra key storage.
+For process handoff, anchor reuse shortens the search, while
+reuse of a value offset requires a separate lifetime agreement.
+Continuous large listings remain a limit for unrelated writers.
+
+\paragraph{Artifact availability.}
+The benchmark sources, checked traces, raw measurements, build
+commands and table generator are pinned at revision
+\key{41e2f43}~\cite{artifact}. The library and language sources
+have independent revision pins~\cite{kvspace,kvlang}.
+
+\paragraph{Use of artificial intelligence.}
+OpenAI Codex assisted with experiment design, benchmark code,
+test execution, data analysis and manuscript preparation. The
+reported measurements come from executed programs. The artifact
+retains the integer totals and trial schedule for verification.

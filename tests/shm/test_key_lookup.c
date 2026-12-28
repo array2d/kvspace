@@ -355,6 +355,61 @@ static void test_typed_paths(void *store, const char *address) {
     parts[0].directory = 0;
     assert(kvspaceResolveOffset(store, parts, 2, NULL, KVSPACE_KEY_SEGMENTS, &offset) == KVSPACE_INVALID);
 }
+static void test_directory_identity(void *store, const char *address) {
+    const char *names[] = {"@uint32:3", "%40uint32:3", "%2540uint32:3", "[0,-1]", "@[2]int32:0,-1",
+                           "@[2]int32:0,-1/", "@[2]int32:-1,0", "@[2]int64:0,-1", "@[8]uint8:0,0,0,0,255,255,255,255"};
+    enum { count = sizeof names / sizeof names[0] };
+    const char directory[] = "/identity/";
+    kvspace_anchor_t parent;
+    assert(!kvspaceMakeIndex(store, directory, sizeof directory - 1, NULL, KVSPACE_TEXT_STRICT));
+    assert(!kvspaceAnchorOf(store, directory, sizeof directory - 1, NULL, KVSPACE_TEXT_STRICT, &parent));
+    uint64_t offsets[count], found;
+    for (unsigned index = 0; index < count; ++index) {
+        assert(!kvspaceRealloc(store, names[index], strlen(names[index]), &parent, KVSPACE_TEXT_STRICT,
+                               sizeof index, 0, offsets + index));
+        memcpy(kvspaceXvalueInProcessAddress(store) + offsets[index] + KVSPACE_XVALUE_HEAD_LEN, &index, sizeof index);
+    }
+    void *reader = kvspaceConnect(address);
+    assert(reader);
+    kvspace_segment_t members[count];
+    uint8_t payload[256];
+    kvspace_listing_t listing = {.members = members, .member_capacity = count,
+                                 .data = payload, .data_capacity = sizeof payload};
+    assert(!kvspaceListMembers(reader, NULL, 0, &parent, KVSPACE_KEY_SEGMENTS, &listing));
+    assert(listing.count == count);
+    unsigned seen = 0;
+    for (unsigned index = 0; index < count; ++index) {
+        assert(!kvspaceResolveOffset(reader, members + index, 1, &parent, KVSPACE_KEY_SEGMENTS, &found));
+        unsigned identifier;
+        memcpy(&identifier, kvspaceXvalueInProcessAddress(reader) + found + KVSPACE_XVALUE_HEAD_LEN, sizeof identifier);
+        assert(identifier < count && found == offsets[identifier]);
+        char text[64];
+        uint64_t length;
+        assert(!kvspaceKeyToText(members + index, 1, &parent, KVSPACE_KEY_SEGMENTS, KVSPACE_TEXT_STRICT,
+                                  text, sizeof text, &length));
+        assert(length == strlen(names[identifier]) && !memcmp(text, names[identifier], length));
+        seen |= 1u << identifier;
+    }
+    assert(seen == (1u << count) - 1);
+    assert(!kvspaceDeleteTree(store, NULL, 0, &parent, KVSPACE_KEY_SEGMENTS));
+    assert(!kvspaceRealloc(store, "/a/b", 4, NULL, KVSPACE_TEXT_LITERAL, 1, 0, &found));
+    assert(!kvspaceListMembers(reader, "/a/", 3, NULL, KVSPACE_TEXT_LITERAL, &listing));
+    assert(listing.count == 1 && members[0].length == 1 && !memcmp(members[0].data, "b", 1));
+    assert(kvspaceAnchorOf(reader, "/a/", 3, NULL, KVSPACE_TEXT_LITERAL, &parent) == KVSPACE_MISSING);
+    assert(!kvspaceRealloc(store, "/a", 2, NULL, KVSPACE_TEXT_LITERAL, 1, 0, offsets));
+    assert(!kvspaceListMembers(reader, "/", 1, NULL, KVSPACE_TEXT_LITERAL, &listing));
+    assert(listing.count == 2 && members[0].directory != members[1].directory);
+    for (unsigned index = 0; index < listing.count; ++index) {
+        int expected = members[index].directory ? KVSPACE_MISSING : KVSPACE_OK;
+        assert(kvspaceResolveOffset(reader, members + index, 1, NULL, KVSPACE_KEY_SEGMENTS, &found) == expected);
+    }
+    assert(!kvspaceMakeIndex(store, "/a/", 3, NULL, KVSPACE_TEXT_LITERAL));
+    assert(!kvspaceAnchorOf(reader, "/a/", 3, NULL, KVSPACE_TEXT_LITERAL, &parent));
+    assert(!kvspaceResolveOffset(reader, NULL, 0, &parent, KVSPACE_KEY_SEGMENTS, &found) && found != offsets[0]);
+    assert(!kvspaceDeleteTree(store, "/a/", 3, NULL, KVSPACE_TEXT_LITERAL));
+    assert(!kvspaceFree(store, "/a", 2, NULL, KVSPACE_TEXT_LITERAL));
+    kvspaceClose(reader);
+}
 static void test_array_segments(void *store) {
     kvspace_anchor_t origin, replica;
     assert(!kvspaceMakeIndex(store, "/arrays/", 8, NULL, KVSPACE_TEXT_STRICT));
@@ -818,6 +873,7 @@ int main(void) {
     }
     test_encoding();
     test_binary_root(h);
+    test_directory_identity(h, dsn);
     test_invalid_arrays(h);
     test_array_segments(h);
     test_binary_operations(h);

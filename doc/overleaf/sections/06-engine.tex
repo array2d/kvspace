@@ -1,28 +1,54 @@
-\section{Synchronization and ownership}
-\label{sec:sync}
+\section{Experimental method}
+\label{sec:method}
 
-KVSpace protects the index with a store-wide reader--writer protocol. Each attached handle claims a slot in a shared array of 64 entries. A reader increments the counter for its slot, checks the writer state and backs out if a writer has acquired the lock. A writer serializes with other writers, announces its claim and waits for existing readers to drain. Sequentially consistent counter operations and fences order the entry protocol. A reader that enters before the writer's announcement can delay it. A later reader must wait for the writer. The code also checks for dead owners when a wait persists. These checks do not constitute transactional recovery of interrupted updates.
+We use the unmodified KVSpace v0.3.46 library, revision
+\key{33a8f0c}, with test hooks disabled~\cite{kvspace}. The
+artifact~\cite{artifact} provides drivers, exact commands,
+per-trial totals, coordinate traces and a table generator. Captions distinguish observations
+(\emph{Measured}) from calculations on the recorded data
+(\emph{Derived}). Implementation constants and protocols follow the
+cited release or artifact. Unless specified otherwise, times are
+medians of trial means, with smaller values preferable.
 
-This protocol protects a traversal or a complete listing. It also serializes an insertion with a concurrent subtree removal, even if the two operations start from different anchors. A writer working on an unrelated branch can therefore be delayed by a large enumeration. A successful lookup ends its read section before returning the offset. A client dereferencing that offset outside the section must exclude concurrent relocation and release. An epoch check on the directory cannot provide this exclusion.
+\paragraph{Machine and runs.}
+Host 117 is an Intel Core i9-9900KF with eight physical cores,
+sixteen hardware threads, a 16\,MiB last-level cache and 64\,GiB
+of memory. It ran Ubuntu 22.04.5, Linux 6.8.0-163-generic, GNU
+C and C++ 11.4 with \key{-O3}, Rust 1.89 in release mode and
+Python 3.10. Backing files were in \key{/dev/shm}. We pinned the
+primary driver to logical processor 2 and its communicating peer
+to 4. A complete second run moved the driver to 6 and kept the peer
+on 4. All three are on distinct physical cores. We did not reserve
+the machine or fix clock frequency. The second run checks sensitivity
+on the same host. Section~\ref{sec:limits} describes a memory
+error observed during preliminary testing and the measures taken
+before these runs.
 
-\begin{figure}[t]
-\centering
-\begin{tikzpicture}[x=1cm,y=1cm]
-\node[detail] at (0,0) {Publisher};
-\node[detail] at (0,-1.4) {Consumer};
-\draw[link=indexblue] (.9,0) -- (7,0);
-\draw[link=valuegreen] (.9,-1.4) -- (7,-1.4);
-\node[item=indexblue] at (1.95,0) {Create, fill};
-\node[item=valuegreen] at (4.12,-1.4) {Resolve, read};
-\node[item=indexblue] at (6.18,0) {Free};
-\draw[link=indexblue] (2.98,0) -- (2.98,-1.4);
-\draw[link=valuegreen] (5.29,-1.4) -- (5.29,0);
-\node[detail] at (2.36,-.7) {Ready};
-\node[detail] at (5.94,-.7) {Done};
-\node[detail] at (4.13,-2.02) {Offset reuse is confined to one frame.};
-\end{tikzpicture}
-\caption{One publication interval. Two pipe messages coordinate direct access across mappings. The publisher waits before freeing any member.}
-\label{fig:handoff}
-\end{figure}
+\paragraph{Schedule.}
+For each size $N$ and trial $j=1,\ldots,17$, we seed the Python
+generator with $127533+100000j+N$. Each synthetic test shuffles
+the $N$ ordinals once and repeats that permutation to 262,144
+lookups. All implementations receive the same order. We shuffle
+configuration order with the same generator. Program traces retain
+their observed visit order. Each timed configuration runs in a
+fresh process. We use a new store for each synthetic or replay
+case. Within a program, complete interpreter calls reuse the
+prepared layout.
 
-Figure~\ref{fig:handoff} gives the rule used in our two-process experiment. A publisher initializes every value before signaling the consumer. It waits for acknowledgment before releasing any binding. The consumer drops all offsets at the end of that interval. A parent anchor can outlive the interval because the publisher keeps that directory bound. This is application-level coordination. KVSpace supplies no implicit borrow, transaction or lease on a returned offset.
+\paragraph{Measurement.}
+A lookup starts from an ordinal and ends with a checked offset
+or identifier. Timed KVSpace lookups compare offsets with a table
+built during insertion. Before timing, a full pass also checks the
+eight-byte identifier in each value. Configuration setup, insertion,
+warm-up, trace collection and output are outside the lookup timer.
+We take differences of monotonic clocks, divide the integer
+nanoseconds by operations, and subtract no overhead. We report
+the fifth, ninth and thirteenth ordered trial values as $Q_1$,
+median and $Q_3$. These quartiles describe run variation. They do
+not estimate individual query tail latency.
+
+Each run contains \TotalRecords{} observations across 478
+configurations and metrics. We check the seed, schedule,
+denominators and complete trial matrix before generating tables.
+Unless a table names the second processor, it uses the primary
+run. We never pool the two runs.

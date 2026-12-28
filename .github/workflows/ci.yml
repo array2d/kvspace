@@ -39,6 +39,26 @@ jobs:
           done
       - name: 构建产物
         run: cmake --build build -j"$(nproc)"
+      - name: Check typed key workloads
+        run: |
+          set -eo pipefail
+          gcc -std=gnu11 -O3 -Wall -Wextra -Werror -Iinclude -Isrc -isystem build/dependencies/include \
+            benchmark/kvspace_bench.c -Lbuild -Wl,-rpath,"$PWD/build" -lkvspace -o build/measure
+          g++ -std=c++17 -O3 -Wall -Wextra -Werror benchmark/typed_index_comparison.cpp -lsqlite3 -o build/compare
+          read -r writer reader <<< "$(python3 -c 'import os; print(*sorted(os.sched_getaffinity(0))[:2])')"
+          for suite in mixed grid; do
+            python3 -B benchmark/run.py --suite "$suite" --tools build --writer "$writer" --reader "$reader" \
+              --version "$GITHUB_SHA" --counts 32 --operations 8192 --frames 10 --repeat 1 \
+              --comparisons SQLite variant > "build/$suite.csv"
+          done
+      - name: Reproduce paper tables
+        run: |
+          python3 -B benchmark/tools/export_latex.py \
+            benchmark/result/csv/results-kvspace-33a8f0c-20261227T145010Z.csv \
+            benchmark/result/csv/name-reuse-33a8f0c.csv \
+            benchmark/result/csv/kvlang-traces-86002b4b.csv \
+            benchmark/result/csv/results-kvspace-33a8f0c-20261227T145432Z.csv \
+            | diff -u doc/overleaf/sections/results.tex -
       - name: Rust bindings
         run: |
           export RUSTFLAGS="-Lnative=$PWD/build -C link-arg=-Wl,-rpath,$PWD/build"

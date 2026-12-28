@@ -1,29 +1,160 @@
-\section{Choosing comparable systems}
+\section{Coordinates in a running interpreter}
+\label{sec:runtime}
 
-A system with typed input may still equate keys that KVSpace distinguishes. We first require a native primary key that can hold both a string and an integer with the same printed digits in one collection. We then test how each system treats two other pairs. Table~\ref{tab:semantics} reports whether each pair can coexist in the selected configuration.
+\paragraph{Source of the workload.}
+In KVLang revision \key{86002b4b}, the layout tool writes
+two-element signed 32-bit coordinates. When the interpreter binds
+a function it acquires anchors for \key{.text/} and \key{.param/}
+under the function definition. An instruction lookup uses its row
+and column. A parameter lookup uses row zero and a signed column.
+For example, the parameter at column $-1$ in the greatest common
+divisor function has the strict text path
+\key{/lib/gcd/.param/@[2]int32:0,-1}. The reader builds a local
+pair and passes one descriptor~\cite{kvlang}. A frame's stack is
+a separate directory under a typed virtual thread identifier.
+We restrict the trace to function definitions.
 
 \begin{table}[t]
-\caption{Distinct keys by system, alphabetically. The probes compare string \key{3} with integer 3, integer 3 with double 3.0, and true with integer 1.}
-\label{tab:semantics}
-\centering\small
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}lccc@{}}
+\caption{\meas{} Stock interpreter, ascending median time per
+call in microseconds. Slots count distinct names in the captured
+directories. Text and Param count successful coordinate lookups
+in one call, including helpers.}
+\label{tab:corpus}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
 \toprule
-Index & Text/int & Int/double & Bool/int\\
+Program & Slots & Text & Param & Median & $Q_1$ & $Q_3$ \\
 \midrule
-Erlang ETS set & Yes & Yes & Yes\\
-KVSpace & Yes & Yes & Yes\\
-SQLite ANY & Yes & No & No\\
-Tarantool hash & Yes & No & Yes\\
-Tarantool tree & Yes & No & Yes\\
+\CorpusRows
 \bottomrule
 \end{tabular}
 \end{table}
 
-\paragraph{Term and scalar indexes.}
-Erlang Term Storage (ETS) uses a public \key{set} with binary strings and integer terms. The \key{set} type uses exact key matching~\cite{ets}. Its Boolean is an atom. SQLite uses an in-memory strict table with an \key{ANY} primary key and no separate row identifier~\cite{sqlite}. A query for \key{3.0} finds the integer row, and SQL \key{TRUE} denotes 1. Tarantool uses a temporary memtx space with a \key{scalar} primary part, tested with hash and tree indexes~\cite{tarantool}. We force MessagePack double encoding in the probe so a language-level conversion of 3.0 to an integer cannot explain the result.
+\paragraph{Whole calls.}
+We load the original tutorial for the greatest common divisor
+(GCD) and the supplied Fibonacci, increment and queens workloads.
+We check $\gcd(48,18)=6$, Fibonacci at 10 returning 55, 500
+increments returning 500 and the six-queens count of 4.
+Each trial executes one warm call followed by 2,048, 32, 16 and
+16 timed calls respectively. Each timed invocation enters the
+unmodified interpreter, runs the function and checks its result.
+Compilation, layout and process startup are outside the interval.
+Table~\ref{tab:corpus} reports these times only for KVLang's
+own array representation.
 
-Each native table represents one already selected directory. The timed operations include each system's local call boundary. ETS runs compiled Erlang on one scheduler. Tarantool uses a local LuaJIT call with a prebuilt key. SQLite uses a prepared select, parameter binding, stepping, column access and reset. KVSpace uses a directory anchor and a one-segment descriptor. Each returns an integer identifying the member or its expected value offset. No network, path construction or value-body read is charged to these point operations.
+\paragraph{Trace collection.}
+A separate executable forwards calls to the original resolve
+function. Before execution it lists both definition directories
+for each of seven functions, including helpers. It records only
+single-component segment lookups whose anchor matches a listed
+directory. It checks the epoch, array type, bytes and returned
+offset against that directory. Two independently prepared layouts
+and calls yield identical ordered traces per program. The second
+processor run reproduces the same files. All \TotalSlots{} listed
+slots occur in the \TotalVisits{} recorded visits across one call
+of each workload. These visits exclude stack operations, other
+names, control flow and arithmetic.
 
-\paragraph{Narrower controls.}
-A C++ hash table with a string-or-integer \texttt{variant} key shows what an application with exactly two types can implement locally. Two other indexes receive the identical binary suffix bytes that KVSpace accepts. We use libart~\cite{libart} and libcuckoo~\cite{cuckoo}. They need no decoder to retrieve an opaque identifier. They do not reproduce typed enumeration, relative directory validation or shared value allocation.
+\paragraph{Replaying the trace.}
+We rebuild each set of slots under numbered parents. Each value
+contains its slot ordinal. The replay repeats the entire sequence
+until it has at least 262,144 visits. It preserves parent selection,
+repeated coordinates and temporal order. It omits actual value
+sizes, interleaved writes and the surrounding interpreter. It
+therefore isolates a lookup cost. Applying a replay ratio to a
+whole-call time would mix different experiments.
+
+\paragraph{Repetition within a layout.}
+Two kinds of reuse matter. Repeated visits to the same slot help
+explain why a small lookup workload can stay hot. The name pool
+can save space only when equal coordinates occur under different
+parents. To distinguish these effects, we count the five most
+visited slots with their parents, then count distinct pairs with
+the parent removed.
+
+\begin{table}[t]
+\caption{Layout reuse, sorted by increasing array bytes per slot.
+\emph{Derived.} The pair count ignores the parent. Top five is the percentage
+of visits to the five most visited slots. \emph{Measured.} The final
+three columns give key bytes per slot in the replay store.}
+\label{tab:population}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.65pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Program & Slots & Pairs & Top five & Packed & Array & Text\\
+\midrule
+\PopulationRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+GCD is the sharpest example. The top five slots receive
+42.1\% of visits, yet its 30 slots have 30 distinct coordinates.
+In Increment, 46 slots reduce to 32 distinct pairs
+(Table~\ref{tab:population}). Even there, the replay needs 130.8
+key bytes per array slot against 100.2 for a packed word. These
+figures exclude the parents and the application's value memory.
+The synthetic experiment in \S\ref{sec:space} holds the number
+of parents fixed to isolate the effect of repeated names.
+
+\begin{table}[t]
+\caption{\meas{} Replayed lookup time in nanoseconds, sorted by
+ascending Queens median. The two methods marked \emph{at call}
+construct descriptors from a local pair on every visit.}
+\label{tab:replay}
+\centering
+\small
+\setlength{\tabcolsep}{3.1pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & GCD & Fibonacci & Increment & Queens \\
+\midrule
+\ReplayRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Inputs available at the call site.}
+Given two integers, the reader can construct an array descriptor
+or interpret the identical eight bytes as an unsigned integer.
+To construct a string such as \key{[0,-1]}, we compare a direct
+decimal loop with the C library formatter \key{snprintf}. The loop
+writes digits and signs backwards into a local buffer and passes
+the used range as a string. Neither string method invokes the
+strict path parser. The remaining rows in Table~\ref{tab:replay}
+use prepared inputs, defined in \S\ref{sec:grid}.
+
+\begin{table*}[t]
+\caption{\derived{} Construction and lookup time divided by array construction and lookup time on the same trace and trial. Groups are sorted by descending median decimal-loop ratio. Values above one favor the array.}
+\label{tab:paired}
+\centering
+\small
+\setlength{\tabcolsep}{7pt}
+\begin{tabular}{@{}lrrr@{\hspace{17pt}}rrr@{\hspace{17pt}}rrr@{}}
+\toprule
+& \multicolumn{3}{c}{Decimal loop / array} & \multicolumn{3}{c}{\key{snprintf} / array} & \multicolumn{3}{c}{Packed word / array} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Program & Median & $Q_1$ & $Q_3$ & Median & $Q_1$ & $Q_3$ & Median & $Q_1$ & $Q_3$\\
+\midrule
+\multicolumn{10}{@{}l}{\emph{Primary run, logical processor 2}}\\
+\PairedRows
+\midrule
+\multicolumn{10}{@{}l}{\emph{Second run, logical processor 6}}\\
+\ReplicationRows
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Across the four programs, median array lookups at the call site
+take \ArrayRange{}\,ns. The packed version takes
+\PackRange{}\,ns. Decimal conversion takes \DecimalRange{}\,ns
+including lookup, while the library formatter takes
+\FormatRange{}\,ns. Using only the formatter would attribute much
+of its cost to the choice of a string key. Table~\ref{tab:paired}
+also shows the small difference between two interpretations of
+the same local bytes. The packed variant needs an external rule
+to recover the two signed fields from a listed name.

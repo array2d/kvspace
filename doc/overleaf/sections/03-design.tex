@@ -1,35 +1,54 @@
-\section{Four representations, one traversal}
-\label{sec:interface}
+\section{Representing a coordinate}
+\label{sec:encoding}
 
-The public functions receive a key pointer, length, optional directory anchor and format separately. The length counts bytes for encoded inputs and descriptors for a segment array. A single path parser supplies the traversal with validated segments. The same choice is available for both ends of a copy. Table~\ref{tab:example} shows the effect of the format on a suffix under \key{/vthread/}.
+KVSpace accepts a descriptor sequence, a binary path, literal text or
+strict text. All four enter the same directory lookup. An absolute
+text path starts with a slash. Relative input starts at a supplied
+anchor and omits that slash. Every intermediate component must denote
+a directory. The public interface takes the input format separately
+from the path, its length and the optional anchor~\cite{kvspace}.
 
-\begin{table}[t]
-\caption{Suffixes by input format, then spelling. Hexadecimal pairs denote bytes. The last three rows illustrate how a human-readable interface disambiguates names.}
-\label{tab:example}
-\centering\small
-\setlength{\tabcolsep}{3pt}
-\begin{tabular}{@{}lll@{}}
-\toprule
-Format & Input & Selected name\\
-\midrule
-Binary & \key{08 03 00 00 00} & unsigned 32-bit 3\\
-Literal & \key{@uint32:3} & string \key{@uint32:3}\\
-Segments & type 8, four bytes & unsigned 32-bit 3\\
-Strict & \key{\%40uint32:3} & string \key{@uint32:3}\\
-Strict & \key{3} & string \key{3}\\
-Strict & \key{@uint32:3} & unsigned 32-bit 3\\
-\bottomrule
-\end{tabular}
-\end{table}
+\paragraph{A descriptor.}
+A descriptor supplies a data pointer, byte length, type and directory
+bit. The node stores the type in one byte. Scalar types include
+Booleans, signed and unsigned integers, and several floating-point
+formats. Arrays have one to twelve elements from fifteen fixed-width
+types, through 64-bit floating point. The 128-bit floating-point type
+is scalar only. An array packs the count into the high four bits and
+the element code into the low four. Two signed 32-bit integers thus
+have node type \key{0x24}. An eight-element unsigned byte array
+holding the same eight bytes has a different type. Strings are
+nonempty byte sequences without a zero or slash. Array payloads
+admit both bytes.
 
-\paragraph{Text.}
-Literal text splits the path at slash characters and treats every component as a string. Strict text gives an initial \key{@} a grammatical role. Integers use a type name and decimal value. Floating names use a format and a hexadecimal representation of all bits, as in \key{@float32.e8m23:0x40400000}. The strict spelling of an initial literal \key{@} uses the escape \key{\%40}. A trailing slash selects the directory binding. A relative path omits the initial slash. Converting a scalar path to literal text fails, since this conversion would discard its identity. We reserve the root component \key{.kvspace-meta} for the store.
+\paragraph{Binary paths.}
+The high bit in each component header selects the directory. The
+remaining seven bits encode scalar types 1 through 16 or a short
+string length plus 16. A zero code introduces a minimal base-128
+unsigned integer. Values 1 through 12 give the array count, followed
+by the element code and payload. Values from 13 through 111 are
+invalid here because those string lengths have a short form.
+Lengths of at least 112 denote longer strings. The special encoding
+\key{80 00} denotes the root for an absolute path. The following
+hexadecimal bytes are the entire binary suffix of the leaf in
+Figure~\ref{fig:identity} on our little-endian host.
+\begin{center}
+\small
+\(\underbrace{\texttt{00 02 04}}_{\text{array, count, type}}\quad
+  \underbrace{\texttt{00 00 00 00}}_{\text{row }0}\quad
+  \underbrace{\texttt{ff ff ff ff}}_{\text{column }-1}\)
+\end{center}
+Changing the first byte to \key{80} selects the directory.
+The binary suffix describes the component without a string grammar.
+It carries no store identity or application meaning for the axes.
 
-\paragraph{Binary.}
-The high bit of each segment header records the directory flag. The remaining seven bits select a payload. Codes 1 through 16 imply a scalar width. Codes 17 through 127 represent string lengths 1 through 111 by subtracting 16. Code 0 introduces a longer length in little-endian groups of seven bits, with a continuation bit. The decoder rejects a nonminimal length and a payload extending past the input. For example, a 32-bit thread identifier needs five bytes regardless of its decimal length. No delimiter is needed inside a scalar.
-
-\paragraph{Direct input.}
-A descriptor points to bytes and carries their length, type and directory bit. For a runtime with an integer in hand, the direct form removes decimal formatting and parsing. For a stored query, packed binary can reduce the space occupied by the query itself. The measured system uses 24 bytes for a descriptor before its payload. These are different costs, even when the two forms visit identical nodes. The parser can keep eight decoded segments locally and allocates for longer paths. Validation checks all supplied segments before a mutation begins.
-
-\paragraph{Round-trip argument.}
-Let $L(D)$ be a successful typed listing while parent $D$ is stable. Each returned descriptor copies the exact byte sequence and type of one child and selects one kind. Relative lookup checks these same fields against the children of $D$. Uniqueness of the child and its binding gives the original offset for each bound member. For an unbound structural directory the descriptor permits further traversal. The argument extends to a deeper path by applying it at each parent. It ends as soon as a binding changes. A listing is a copy, and it confers no right to keep following the returned offset.
+\paragraph{Text boundaries.}
+Literal text treats a component as a string. Strict text uses an
+initial unescaped \key{@} to select a type before it decodes string
+escapes, exactly once. Hence \key{@uint32:3} names the integer,
+\key{\%40uint32:3} names the string \key{@uint32:3}, and
+\key{\%2540uint32:3} names a string beginning with the three
+characters \key{\%40}. The parser rejects noncanonical escapes.
+A display rendering can omit tags and is unsuitable for identity.
+For interprocess discovery we copy typed members directly. This
+also avoids treating a zero inside an array as a string terminator.
