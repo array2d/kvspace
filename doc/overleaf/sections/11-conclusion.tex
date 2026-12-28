@@ -1,31 +1,24 @@
 \section{Conclusion}
 
-A user can keep an inventory and replace the programs that
-compute over it. This is the motivation for a shared memory plane.
-In our experiment the creator exited, two alternative computations
-published valuations, and one unchanged program read either
-result. The shared contract included paths, types, units and a
-publication boundary. Even a numerically correct report could
-violate that contract by accepting the wrong type.
+Two valuation programs used an inventory after its creator
+exited. One unchanged report program consumed either result.
+The shared contract included paths, types, units and publication.
+A numerically correct answer could still hide a type error.
 
-KVSpace puts those names on the allocations themselves. A reader
-can discover a row, reuse its directory anchor and access an
-individual body. Large scans can delay unrelated writers. The
-open question is how often new consumers can reuse those names
-correctly and at what workload the benefit outweighs the cost of
-maintaining the tree.
+KVSpace attaches names to allocations. Readers can discover
+a row, reuse its anchor and access individual bodies. Large
+scans can delay unrelated writers. When the cost of maintaining
+the tree pays off for new consumers remains open.
 
 \paragraph{Artifact availability.}
-The local draft adds two Python tutorials and
-\path{benchmark/typed_path_transparency.py} to the source tree
-based on \key{513f19a}. The earlier timing drivers, checked traces,
-raw measurements and table generator are pinned separately at
-\key{8d634fb}~\cite{artifact}. The corresponding library and language
-revisions are listed in~\cite{kvspace,kvlang}.
+The \href{https://github.com/array2d/kvspace/tree/d41522f34ddf78133904a1462e571bb8e4053d0f/tutorial}{tutorials}
+and \href{https://github.com/array2d/kvspace/blob/d41522f34ddf78133904a1462e571bb8e4053d0f/benchmark/typed_path_transparency.py}{field recovery benchmark}
+are at \key{d41522f}. The earlier timing drivers, traces, raw
+measurements and table generator are at \key{8d634fb}
+\cite{artifact}, with separate library and language revisions
+\cite{kvspace,kvlang}.
 
 \paragraph{Use of artificial intelligence.}
 OpenAI Codex generated the three composition programs and
-assisted with experiment design, benchmark code,
-test execution, data analysis and manuscript preparation. The
-reported measurements come from executed programs. The artifact
-retains the integer totals and trial schedule for verification.
+assisted with design, code, testing, analysis and writing. All
+reported measurements come from executed programs.

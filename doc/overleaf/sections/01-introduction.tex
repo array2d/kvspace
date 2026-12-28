@@ -5,7 +5,10 @@
 lifetimes independent of the programs that create them.}
 The program that creates an object should have no exclusive
 claim on it. An authorized program written much later should be
-able to use the same allocation directly.
+able to use the same allocation directly. Mungi already gave
+objects a lifetime independent of their creators~\cite{mungi,mungilink}.
+Solid gave users a way to change applications without moving their
+data~\cite{solid}.
 
 Consider a user in 2026 who asks a large language model for a
 one-off inventory importer. Tomorrow the user asks for a warehouse
@@ -18,15 +21,16 @@ who may change it and how long to keep it. Each program implements a function ov
 directories. For example, two different valuation algorithms can
 both read \key{/inventory/} and publish to \key{/valuation/}.
 The report depends only on that output contract.
+Social.Wiki demonstrates that generated sites can use shared
+social data~\cite{socialwiki}. We study the corresponding question
+at the level of an in-memory allocation.
 
 \paragraph{A test of independence.}
 Let the importer exit. Can a new valuation program produce
 the right answer without importing the original code, calling
 a running service or requesting a new export? Could a
 second implementation replace it without changing the report?
-Files and databases already support forms of this independence.
-We ask what it costs to offer it at the granularity of individual
-shared memory allocations.
+Files and databases also support forms of this independence.
 
 On one host, cooperating programs can resolve paths into their own
 mappings and access binary bodies directly. This avoids requiring
@@ -63,7 +67,3 @@ the application knowledge needed in five projects (\S\ref{sec:transparency}).
 coordinate construction, allocation, prefix reuse and the impact
 of a reader on writers (\S\S\ref{sec:method}--\ref{sec:handoff}).
 \end{enumerate}
-
-Our examples test whether composition works under a known
-contract. A larger study must measure how often a new program can
-use an existing directory correctly and what maintaining it costs.
