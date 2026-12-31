@@ -235,8 +235,9 @@ int index_enter(kvspace_t *store, bool writing) {
                 if (!__atomic_load_n(&store->header->resource_change.phase, __ATOMIC_ACQUIRE))
                     break;
                 __atomic_sub_fetch(readers, 1, __ATOMIC_SEQ_CST);
-                if (index_enter(store, true))
-                    return KVSPACE_BACKEND;
+                int status = index_enter(store, true);
+                if (status)
+                    return status;
                 index_leave(store, true);
                 continue;
             }
@@ -250,13 +251,12 @@ int index_enter(kvspace_t *store, bool writing) {
             }
         }
     }
-    if (!store_sync(store)) {
-        if (writing && __atomic_load_n(&store->header->resource_change.phase, __ATOMIC_ACQUIRE))
-            recover_resource_change(store);
-        return KVSPACE_OK;
-    }
-    index_leave(store, writing);
-    return KVSPACE_BACKEND;
+    int status = store_sync(store) ? KVSPACE_BACKEND : KVSPACE_OK;
+    if (!status && writing && __atomic_load_n(&store->header->resource_change.phase, __ATOMIC_ACQUIRE))
+        status = recover_resource_change(store);
+    if (status)
+        index_leave(store, writing);
+    return status;
 }
 void index_leave(kvspace_t *store, bool writing) {
     if (writing)

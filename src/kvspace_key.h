@@ -80,7 +80,7 @@ void prune(kvspace_t *store, key_node_t *node);
 uint64_t binding_offset(kvspace_t *store, uint64_t binding);
 void apply_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value,
                    uint64_t generation, uint64_t *parent_update);
-void commit_resource_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value,
+int commit_resource_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value,
                              uint32_t body_length, uint16_t attribute_length);
 
 typedef struct {

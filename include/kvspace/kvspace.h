@@ -73,7 +73,7 @@ typedef struct {
     uint8_t storage;
 } kvspace_resource_t;
 typedef enum {
-    KVSPACE_RESOURCE_ABSENT, KVSPACE_RESOURCE_BOUND, KVSPACE_RESOURCE_PENDING
+    KVSPACE_RESOURCE_ABSENT, KVSPACE_RESOURCE_BOUND
 } kvspace_resource_state_t;
 typedef int (*kvspace_resource_release_t)(void *context, const kvspace_resource_identity_t *identity);
 #define KVSPACE_RESOURCE_EXTENSION_RELEASE_SYMBOL "kvspaceResourceExtensionRelease"
@@ -121,11 +121,10 @@ int kvspaceReadResource(void *handle, const void *key, uint64_t length, const kv
                         void *buffer, uint64_t capacity, uint64_t *out_length);
 int kvspaceSetResourceAttributes(void *handle, const kvspace_resource_identity_t *identity, kvspace_bytes_t attributes);
 int kvspaceResourceState(void *handle, const kvspace_resource_identity_t *identity, kvspace_resource_state_t *state);
-int kvspaceNextResourceRelease(void *handle, kvspace_bytes_t reclaimer, void *allocation,
-                               uint64_t capacity, uint64_t *out_length);
-int kvspaceAcknowledgeResourceRelease(void *handle, const kvspace_resource_identity_t *identity);
 int kvspaceRegisterResourceExtension(void *handle, kvspace_bytes_t reclaimer,
                                      kvspace_resource_release_t release, void *context);
+int kvspaceServeResourceExtension(void *handle, kvspace_bytes_t reclaimer,
+                                  kvspace_resource_release_t release, void *context);
 int kvspaceLoadResourceExtension(void *handle, kvspace_bytes_t reclaimer, const char *library_path, void *context);
 int kvspaceUnregisterResourceExtension(void *handle, kvspace_bytes_t reclaimer);
 int kvspaceFree(void *handle, const void *key, uint64_t length, const kvspace_anchor_t *anchor,

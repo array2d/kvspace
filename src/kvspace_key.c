@@ -190,15 +190,14 @@ void apply_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint6
         update = parent_update(store, node, removing);
     }
 }
-static void replace_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value) {
+static int replace_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value) {
     uint64_t old = node->binding[directory];
-    if (managed_binding(old)) {
-        commit_resource_binding(store, node, directory, value, 0, 0);
-        return;
-    }
+    if (managed_binding(old))
+        return commit_resource_binding(store, node, directory, value, 0, 0);
     apply_binding(store, node, directory, value, binding_generation(store, old, value), NULL);
     if (old != UNBOUND)
         release_value_allocation(store, old);
+    return KVSPACE_OK;
 }
 static void unlink_member(kvspace_t *store, key_node_t *node) {
     key_node_t *parent = node_at(store, node->parent);
@@ -264,9 +263,11 @@ static int resize_value(kvspace_t *store, key_node_t *node, bool directory, uint
     uint64_t binding = node->binding[directory];
     uint64_t offset = managed_binding(binding) ? binding_offset(store, binding) : binding;
     if (offset != UNBOUND && nestedslotboxmalloc_allocated_size(allocator, offset) >= bytes) {
-        if (managed_binding(binding))
-            commit_resource_binding(store, node, directory, offset, body, attributes);
-        else
+        if (managed_binding(binding)) {
+            int status = commit_resource_binding(store, node, directory, offset, body, attributes);
+            if (status)
+                return status;
+        } else
             storage_write_head(store->region_data.base + offset, body, attributes);
     } else {
         offset = nestedslotboxmalloc_allocate(allocator, bytes);
@@ -275,7 +276,9 @@ static int resize_value(kvspace_t *store, key_node_t *node, bool directory, uint
         uint8_t *record = store->region_data.base + offset;
         storage_write_head(record, body, attributes);
         memset(record + KVSPACE_XVALUE_HEAD_LEN, 0, body + attributes);
-        replace_binding(store, node, directory, offset);
+        int status = replace_binding(store, node, directory, offset);
+        if (status)
+            return status;
     }
     *result = offset;
     return KVSPACE_OK;
@@ -317,7 +320,7 @@ static bool tree_has_resource(kvspace_t *store, key_node_t *base) {
         node = node_at(store, node->next);
     }
 }
-static void sweep(kvspace_t *store, key_node_t *base, bool remove, bool reclaim) {
+static int sweep(kvspace_t *store, key_node_t *base, bool remove, bool reclaim) {
     key_node_t *node = base;
     for (;;) {
         while (node->first)
@@ -326,13 +329,16 @@ static void sweep(kvspace_t *store, key_node_t *base, bool remove, bool reclaim)
             uint32_t parent = node->parent, next = node->next;
             if (remove && parent) {
                 for (unsigned kind = first_tree_binding(base, node); kind < 2; ++kind)
-                    if (node->binding[kind] != UNBOUND)
-                        replace_binding(store, node, kind, UNBOUND);
+                    if (node->binding[kind] != UNBOUND) {
+                        int status = replace_binding(store, node, kind, UNBOUND);
+                        if (status)
+                            return status;
+                    }
             }
             if (node == base) {
                 if (reclaim)
                     prune(store, node);
-                return;
+                return KVSPACE_OK;
             }
             if (reclaim && disposable(node))
                 unlink_member(store, node);
@@ -405,13 +411,13 @@ static int copy_tree(kvspace_t *store, key_node_t *source, key_node_t *target) {
     }
 finish:
     if (!status)
-        sweep(store, target, true, false);
+        status = sweep(store, target, true, false);
     for (size_t index = 0; index < count; ++index) {
         pending_copy_t *copy = copies + index;
         if (status)
             release_value_allocation(store, copy->offset);
         else
-            replace_binding(store, copy->node, copy->directory, copy->offset);
+            status = replace_binding(store, copy->node, copy->directory, copy->offset);
     }
     free(copies);
     sweep(store, target, false, true);
@@ -522,14 +528,14 @@ static int modify(kvspace_t *store, const segment_path_t *path, enum modificatio
     if (!status) {
         bool bound = node->binding[directory] != UNBOUND;
         if (operation == DELETE_TREE || (operation == RELEASE && !node->parent)) {
-            sweep(store, node, true, true);
+            status = sweep(store, node, true, true);
         } else if (operation == RELEASE) {
             if (!bound)
                 status = KVSPACE_MISSING;
             else if (directory && node->live_children)
                 status = KVSPACE_HAS_CHILDREN;
             else {
-                replace_binding(store, node, directory, UNBOUND);
+                status = replace_binding(store, node, directory, UNBOUND);
                 prune(store, node);
             }
         } else if (operation == RESIZE || !bound) {
@@ -570,7 +576,7 @@ static int copy_paths(kvspace_t *store, const segment_path_t *source, const segm
             prune(store, to);
             status = KVSPACE_BACKEND;
         } else
-            replace_binding(store, to, directory_path(target), value);
+            status = replace_binding(store, to, directory_path(target), value);
     }
     index_leave(store, true);
     return status;

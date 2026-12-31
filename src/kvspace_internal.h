@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 typedef struct kvspace kvspace_t;
-#define KVSPACE_MAGIC "kvspace-bindings"
+#define KVSPACE_MAGIC "kvspace-physical"
 #define KEY_REGION_SLAB_INITIAL (64UL * 1024 * 1024)
 #define KEY_REGION_RESERVE (1ULL << 36)
 #define VALUE_REGION_SIZE (1ULL << 39)
@@ -76,6 +76,6 @@ static inline void kvspace_cpu_relax(void) {
 }
 int store_sync(kvspace_t *store);
 int region_map(shared_memory_region_t *region, size_t size);
-void recover_resource_change(kvspace_t *store);
+int recover_resource_change(kvspace_t *store);
 void close_resource_extensions(kvspace_t *store);
 #endif
