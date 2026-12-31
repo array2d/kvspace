@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 static const void *const exported_symbols[] = {
-    (const void *)&kvspaceAcknowledgeResourceRelease,
     (const void *)&kvspaceAnchorOf,
     (const void *)&kvspaceBindResource,
     (const void *)&kvspaceClose,
@@ -22,12 +21,12 @@ static const void *const exported_symbols[] = {
     (const void *)&kvspaceListMembers,
     (const void *)&kvspaceLoadResourceExtension,
     (const void *)&kvspaceMakeIndex,
-    (const void *)&kvspaceNextResourceRelease,
     (const void *)&kvspaceReadResource,
     (const void *)&kvspaceRealloc,
     (const void *)&kvspaceRegisterResourceExtension,
     (const void *)&kvspaceResolveOffset,
     (const void *)&kvspaceResourceState,
+    (const void *)&kvspaceServeResourceExtension,
     (const void *)&kvspaceSetResourceAttributes,
     (const void *)&kvspaceUnregisterResourceExtension,
     (const void *)&kvspaceXvalueInProcessAddress,
@@ -36,7 +35,7 @@ static const void *const exported_symbols[] = {
     (const void *)&kvspaceXvalueHeadEffectiveLen,
     (const void *)&kvspaceConstStorage,
 };
-_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == 30U,
+_Static_assert(sizeof(exported_symbols) / sizeof(exported_symbols[0]) == 29U,
                "export surface changed: update this table and README together");
 int main(void) {
     for (size_t at = 0; at < sizeof(exported_symbols) / sizeof(exported_symbols[0]);

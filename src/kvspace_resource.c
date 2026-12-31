@@ -3,14 +3,15 @@
 #include "kvspace_xvalue_internal.h"
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
 
 #ifdef RECOVERY_TEST_HOOKS
 #include "kvspace_test_hooks.h"
 static _Thread_local unsigned resource_fault;
-static _Thread_local uint64_t pending_visits;
-uint64_t kvspaceTestPendingVisits(void) {
-    return pending_visits;
-}
 void kvspaceTestResourceFault(unsigned point) {
     resource_fault = point;
 }
@@ -24,11 +25,12 @@ static void interrupt_resource_change(unsigned point) {
 
 enum { RESOURCE_BUCKETS = 16384 };
 typedef struct {
-    uint32_t identities[RESOURCE_BUCKETS], pending[RESOURCE_BUCKETS];
+    uint32_t identities[RESOURCE_BUCKETS];
 } resource_index_t;
 typedef struct {
     uint64_t offset;
-    uint32_t next_identity, next_pending;
+    uint64_t endpoint;
+    uint32_t next_identity;
     uint32_t reclaimer_length, allocation_length;
     uint8_t bytes[];
 } resource_record_t;
@@ -41,6 +43,24 @@ static bool valid_identity(const kvspace_resource_identity_t *identity) {
 }
 static bool same_bytes(kvspace_bytes_t first, kvspace_bytes_t second) {
     return first.length == second.length && !memcmp(first.data, second.data, first.length);
+}
+typedef struct resource_extension {
+    struct resource_extension *next;
+    kvspace_t *store;
+    kvspace_bytes_t reclaimer;
+    kvspace_resource_release_t release;
+    void *context, *library;
+    uint64_t endpoint;
+    int listener;
+    pthread_t server;
+    uint8_t bytes[];
+} resource_extension_t;
+
+static resource_extension_t **extension_link(kvspace_t *store, kvspace_bytes_t reclaimer) {
+    resource_extension_t **link = &store->extensions;
+    while (*link && !same_bytes((*link)->reclaimer, reclaimer))
+        link = &(*link)->next;
+    return link;
 }
 static kvspace_resource_identity_t identity_of(const resource_record_t *record) {
     return (kvspace_resource_identity_t){
@@ -77,10 +97,6 @@ static uint32_t *identity_link(kvspace_t *store, const kvspace_resource_identity
 static uint32_t find_identity(kvspace_t *store, const kvspace_resource_identity_t *identity) {
     return store->header->resource_index ? *identity_link(store, identity) : 0;
 }
-static uint32_t *pending_bucket(kvspace_t *store, kvspace_bytes_t reclaimer) {
-    resource_index_t *index = key_block_at(store, store->header->resource_index);
-    return &index->pending[hash_identifier(0, reclaimer) % RESOURCE_BUCKETS];
-}
 static uint32_t record_power(kvspace_resource_identity_t identity) {
     uint64_t size = sizeof(resource_record_t) + identity.reclaimer.length + identity.allocation.length;
     return 64 - __builtin_clzll(size - 1) - 2;
@@ -105,6 +121,11 @@ static uint32_t reserve_record(kvspace_t *store, kvspace_resource_identity_t ide
     resource_record_t *record = record_at(store, number);
     *record = (resource_record_t){.reclaimer_length = identity.reclaimer.length,
                                   .allocation_length = identity.allocation.length};
+    pthread_mutex_lock(&store->local_state_lock);
+    resource_extension_t *extension = *extension_link(store, identity.reclaimer);
+    if (extension)
+        record->endpoint = extension->endpoint;
+    pthread_mutex_unlock(&store->local_state_lock);
     memcpy(record->bytes, identity.reclaimer.data, identity.reclaimer.length);
     memcpy(record->bytes + identity.reclaimer.length, identity.allocation.data, identity.allocation.length);
     return number;
@@ -116,30 +137,16 @@ static void discard_record(kvspace_t *store, uint32_t number) {
         key_block_release(store, head, number);
 }
 
-enum { RESOURCE_PREPARED = 1, RESOURCE_COMMITTED };
-enum { CHANGE_BINDING, CHANGE_ATTRIBUTES, ACKNOWLEDGE_RELEASE };
+static int release_resource(kvspace_t *store, uint32_t number);
+enum { RESOURCE_PREPARED = 1, RESOURCE_RELEASING, RESOURCE_COMMITTED };
+enum { CHANGE_BINDING, CHANGE_ATTRIBUTES };
 
-static void retire_record(kvspace_t *store, uint32_t number) {
-    resource_record_t *record = record_at(store, number);
-    uint32_t *head = pending_bucket(store, identity_of(record).reclaimer);
-    record->offset = UNBOUND;
-    if (*head != number) {
-        record->next_pending = *head;
-        __atomic_store_n(head, number, __ATOMIC_RELEASE);
-    }
-}
-static void acknowledge_record(kvspace_t *store, uint32_t number) {
+static void remove_record(kvspace_t *store, uint32_t number) {
     resource_record_t *record = record_at(store, number);
     kvspace_resource_identity_t identity = identity_of(record);
     uint32_t *link = identity_link(store, &identity);
     if (*link)
         *link = record->next_identity;
-    interrupt_resource_change(KVSPACE_TEST_RESOURCE_PUBLISHED);
-    link = pending_bucket(store, identity.reclaimer);
-    while (*link && *link != number)
-        link = &record_at(store, *link)->next_pending;
-    if (*link)
-        *link = record->next_pending;
     discard_record(store, number);
 }
 static void publish_binding(kvspace_t *store, resource_change_t *change) {
@@ -156,7 +163,7 @@ static void publish_binding(kvspace_t *store, resource_change_t *change) {
                   change->generation, &change->parent_update);
     interrupt_resource_change(KVSPACE_TEST_RESOURCE_PUBLISHED);
     if (managed_binding(change->previous))
-        retire_record(store, (uint32_t)change->previous);
+        remove_record(store, (uint32_t)change->previous);
 }
 static void complete_resource_change(kvspace_t *store, bool recovering) {
     resource_change_t *change = &store->header->resource_change;
@@ -168,9 +175,6 @@ static void complete_resource_change(kvspace_t *store, bool recovering) {
             break;
         case CHANGE_ATTRIBUTES:
             record_at(store, (uint32_t)change->previous)->offset = change->replacement_offset;
-            break;
-        case ACKNOWLEDGE_RELEASE:
-            acknowledge_record(store, (uint32_t)change->previous);
             break;
         }
     } else if (change->operation == CHANGE_BINDING && managed_binding(change->replacement)) {
@@ -184,25 +188,44 @@ static void complete_resource_change(kvspace_t *store, bool recovering) {
     interrupt_resource_change(KVSPACE_TEST_RESOURCE_RELEASED);
     __atomic_store_n(&change->phase, 0, __ATOMIC_RELEASE);
 }
-void recover_resource_change(kvspace_t *store) {
+int recover_resource_change(kvspace_t *store) {
     resource_change_t *change = &store->header->resource_change;
+    if (__atomic_load_n(&change->phase, __ATOMIC_ACQUIRE) == RESOURCE_RELEASING) {
+        int status = release_resource(store, (uint32_t)change->previous);
+        if (status && __atomic_load_n(&change->phase, __ATOMIC_ACQUIRE) == RESOURCE_RELEASING)
+            return status;
+        if (!status)
+            __atomic_store_n(&change->phase, RESOURCE_COMMITTED, __ATOMIC_RELEASE);
+    }
     complete_resource_change(store, true);
     if (change->node)
         prune(store, node_at(store, change->node));
+    return KVSPACE_OK;
 }
-static void commit_change(kvspace_t *store, resource_change_t change) {
+static int commit_change(kvspace_t *store, resource_change_t change) {
     resource_change_t *journal = &store->header->resource_change;
     *journal = change;
     __atomic_store_n(&journal->phase, RESOURCE_PREPARED, __ATOMIC_RELEASE);
     interrupt_resource_change(KVSPACE_TEST_RESOURCE_PREPARED);
+    if (change.operation == CHANGE_BINDING && managed_binding(change.previous)) {
+        __atomic_exchange_n(&journal->phase, RESOURCE_RELEASING, __ATOMIC_ACQ_REL);
+        int status = release_resource(store, (uint32_t)change.previous);
+        if (status) {
+            __atomic_store_n(&journal->phase, RESOURCE_PREPARED, __ATOMIC_RELEASE);
+            complete_resource_change(store, false);
+            return status;
+        }
+        interrupt_resource_change(KVSPACE_TEST_RESOURCE_PHYSICAL_RELEASE);
+    }
     __atomic_exchange_n(&journal->phase, RESOURCE_COMMITTED, __ATOMIC_ACQ_REL);
     interrupt_resource_change(KVSPACE_TEST_RESOURCE_COMMITTED);
     complete_resource_change(store, false);
+    return KVSPACE_OK;
 }
-void commit_resource_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value,
+int commit_resource_binding(kvspace_t *store, key_node_t *node, unsigned directory, uint64_t value,
                              uint32_t body_length, uint16_t attribute_length) {
     uint64_t previous = node->binding[directory];
-    commit_change(store, (resource_change_t){
+    return commit_change(store, (resource_change_t){
         .operation = CHANGE_BINDING, .node = location(store, node), .directory = directory,
         .previous = previous, .replacement = value, .previous_offset = binding_offset(store, previous),
         .replacement_offset = binding_offset(store, value), .generation = binding_generation(store, previous, value),
@@ -259,8 +282,7 @@ static int bind_resource(kvspace_t *store, key_node_t *node, bool directory,
         discard_record(store, number);
         return status;
     }
-    commit_resource_binding(store, node, directory, RESOURCE_BINDING | number, 0, 0);
-    return KVSPACE_OK;
+    return commit_resource_binding(store, node, directory, RESOURCE_BINDING | number, 0, 0);
 }
 KVSPACE_PUBLIC int kvspaceBindResource(void *handle, const void *key, uint64_t length, const kvspace_anchor_t *anchor,
                                        kvspace_key_format_t format, const kvspace_resource_t *resource,
@@ -350,7 +372,7 @@ KVSPACE_PUBLIC int kvspaceSetResourceAttributes(void *handle, const kvspace_reso
         status = valid_payload(descriptor, attributes)
             ? allocate_resource_value(store, head->storage, descriptor, attributes, &replacement) : KVSPACE_INVALID;
         if (!status)
-            commit_change(store, (resource_change_t){.operation = CHANGE_ATTRIBUTES, .previous = number,
+            status = commit_change(store, (resource_change_t){.operation = CHANGE_ATTRIBUTES, .previous = number,
                           .previous_offset = previous, .replacement_offset = replacement});
     }
     index_leave(store, true);
@@ -364,59 +386,9 @@ KVSPACE_PUBLIC int kvspaceResourceState(void *handle, const kvspace_resource_ide
     if (status)
         return status;
     uint32_t number = find_identity(handle, identity);
-    *state = !number ? KVSPACE_RESOURCE_ABSENT :
-        record_at(handle, number)->offset == UNBOUND ? KVSPACE_RESOURCE_PENDING : KVSPACE_RESOURCE_BOUND;
+    *state = number ? KVSPACE_RESOURCE_BOUND : KVSPACE_RESOURCE_ABSENT;
     index_leave(handle, false);
     return KVSPACE_OK;
-}
-KVSPACE_PUBLIC int kvspaceNextResourceRelease(void *handle, kvspace_bytes_t reclaimer, void *allocation,
-                                              uint64_t capacity, uint64_t *out_length) {
-    if (!handle || !valid_identifier(reclaimer) || !out_length || (!allocation && capacity))
-        return KVSPACE_INVALID;
-    *out_length = 0;
-    kvspace_t *store = handle;
-    int status = index_enter(store, false);
-    if (status)
-        return status;
-    status = KVSPACE_MISSING;
-    uint32_t number = store->header->resource_index ? *pending_bucket(store, reclaimer) : 0;
-#ifdef RECOVERY_TEST_HOOKS
-    pending_visits = 0;
-#endif
-    while (number) {
-#ifdef RECOVERY_TEST_HOOKS
-        ++pending_visits;
-#endif
-        resource_record_t *record = record_at(store, number);
-        kvspace_resource_identity_t identity = identity_of(record);
-        if (same_bytes(identity.reclaimer, reclaimer)) {
-            *out_length = identity.allocation.length;
-            status = allocation && capacity < *out_length ? KVSPACE_CAPACITY : KVSPACE_OK;
-            if (allocation && !status)
-                memcpy(allocation, identity.allocation.data, *out_length);
-            break;
-        }
-        number = record->next_pending;
-    }
-    index_leave(store, false);
-    return status;
-}
-KVSPACE_PUBLIC int kvspaceAcknowledgeResourceRelease(void *handle, const kvspace_resource_identity_t *identity) {
-    if (!handle || !valid_identity(identity))
-        return KVSPACE_INVALID;
-    int status = index_enter(handle, true);
-    if (status)
-        return status;
-    uint32_t number = find_identity(handle, identity);
-    if (number) {
-        if (record_at(handle, number)->offset != UNBOUND)
-            status = KVSPACE_MANAGED;
-        else
-            commit_change(handle, (resource_change_t){.operation = ACKNOWLEDGE_RELEASE, .previous = number,
-                          .previous_offset = UNBOUND, .replacement_offset = UNBOUND});
-    }
-    index_leave(handle, true);
-    return status;
 }
 #ifdef RECOVERY_TEST_HOOKS
 uint64_t kvspaceTestResourceOffset(void *handle, const kvspace_resource_identity_t *identity) {
@@ -429,51 +401,114 @@ uint64_t kvspaceTestResourceOffset(void *handle, const kvspace_resource_identity
 }
 #endif
 
-typedef struct resource_extension {
-    struct resource_extension *next;
-    kvspace_t *store;
-    kvspace_bytes_t reclaimer;
-    kvspace_resource_release_t release;
-    void *context, *library;
-    pthread_t worker;
-    bool stopping;
-    uint8_t bytes[];
-} resource_extension_t;
-
-static void *release_pending_resources(void *argument) {
-    resource_extension_t *extension = argument;
-    kvspace_t *store = extension->store;
-    uint8_t *allocation = NULL;
-    uint64_t capacity = 0;
-    while (!__atomic_load_n(&extension->stopping, __ATOMIC_ACQUIRE)) {
-        uint64_t length;
-        int status = kvspaceNextResourceRelease(store, extension->reclaimer, allocation, capacity, &length);
-        if (length > capacity) {
-            uint8_t *grown = realloc(allocation, length);
-            if (grown) {
-                allocation = grown;
-                capacity = length;
-                continue;
-            }
-        } else if (status == KVSPACE_OK) {
-            kvspace_resource_identity_t identity = {extension->reclaimer, {allocation, length}};
-            if (!extension->release(extension->context, &identity) &&
-                !kvspaceAcknowledgeResourceRelease(store, &identity))
-                continue;
-        }
-        usleep(20000);
-    }
-    free(allocation);
-    return NULL;
+#ifdef __linux__
+static int resource_socket(uint64_t endpoint, bool listen_for_requests) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    memcpy(address.sun_path + 1, &endpoint, sizeof endpoint);
+    int descriptor = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (descriptor < 0)
+        return -errno;
+    const struct sockaddr *name = (const struct sockaddr *)&address;
+    int result = listen_for_requests ? bind(descriptor, name, sizeof address) : connect(descriptor, name, sizeof address);
+    if (!result && listen_for_requests)
+        result = listen(descriptor, 1);
+    if (!result)
+        return descriptor;
+    int status = -errno;
+    close(descriptor);
+    return status;
 }
-static resource_extension_t **extension_link(kvspace_t *store, kvspace_bytes_t reclaimer) {
-    resource_extension_t **link = &store->extensions;
-    while (*link && !same_bytes((*link)->reclaimer, reclaimer))
-        link = &(*link)->next;
-    return link;
+static bool same_user(int connection) {
+    struct ucred credentials;
+    socklen_t length = sizeof credentials;
+    return !getsockopt(connection, SOL_SOCKET, SO_PEERCRED, &credentials, &length) && credentials.uid == geteuid();
+}
+static int serve_release(resource_extension_t *extension, int connection) {
+    uint32_t number;
+    if (recv(connection, &number, sizeof number, MSG_TRUNC) != sizeof number)
+        return KVSPACE_INVALID;
+    kvspace_t *store = extension->store;
+    resource_change_t *change = &store->header->resource_change;
+    uint32_t phase = __atomic_load_n(&change->phase, __ATOMIC_ACQUIRE);
+    if (phase != RESOURCE_RELEASING)
+        return phase == RESOURCE_COMMITTED ? KVSPACE_OK : KVSPACE_CONFLICT;
+    if (change->previous != (RESOURCE_BINDING | number))
+        return KVSPACE_CONFLICT;
+    resource_record_t *record = record_at(store, number);
+    if (record->endpoint != extension->endpoint)
+        return KVSPACE_CONFLICT;
+    kvspace_resource_identity_t identity = identity_of(record);
+    int status = extension->release(extension->context, &identity);
+    __atomic_store_n(&change->phase, status ? RESOURCE_PREPARED : RESOURCE_COMMITTED, __ATOMIC_RELEASE);
+    return status;
+}
+static void *serve_releases(void *argument) {
+    resource_extension_t *extension = argument;
+    for (;;) {
+        int connection = accept4(extension->listener, NULL, NULL, SOCK_CLOEXEC);
+        if (connection < 0) {
+            if (errno == EINTR)
+                continue;
+            return NULL;
+        }
+        int status = same_user(connection) ? serve_release(extension, connection) : -EACCES;
+        send(connection, &status, sizeof status, MSG_NOSIGNAL);
+        close(connection);
+    }
+}
+static int release_remote(kvspace_t *store, uint64_t endpoint, uint32_t number) {
+    int connection = resource_socket(endpoint, false);
+    if (connection < 0)
+        return connection;
+    int status = KVSPACE_BACKEND;
+    if (same_user(connection) && send(connection, &number, sizeof number, MSG_NOSIGNAL) == sizeof number) {
+        ssize_t received;
+        do {
+            received = recv(connection, &status, sizeof status, MSG_TRUNC);
+        } while (received < 0 && errno == EINTR);
+        uint32_t phase = __atomic_load_n(&store->header->resource_change.phase, __ATOMIC_ACQUIRE);
+        if (phase == RESOURCE_COMMITTED)
+            status = KVSPACE_OK;
+        else if (received != sizeof status || !status)
+            status = KVSPACE_BACKEND;
+    }
+    close(connection);
+    return status;
+}
+#endif
+static int release_resource(kvspace_t *store, uint32_t number) {
+    resource_record_t *record = record_at(store, number);
+#ifdef __linux__
+    if (record->endpoint)
+        return release_remote(store, record->endpoint, number);
+#endif
+    kvspace_resource_identity_t identity = identity_of(record);
+    pthread_mutex_lock(&store->local_state_lock);
+    resource_extension_t *extension = *extension_link(store, identity.reclaimer);
+    int status = extension ? extension->release(extension->context, &identity) : -ENOTCONN;
+    pthread_mutex_unlock(&store->local_state_lock);
+    return status;
+}
+static int start_release_server(resource_extension_t *extension) {
+#ifdef __linux__
+    if (getrandom(&extension->endpoint, sizeof extension->endpoint, 0) != sizeof extension->endpoint ||
+        !extension->endpoint)
+        return KVSPACE_BACKEND;
+    extension->listener = resource_socket(extension->endpoint, true);
+    if (extension->listener < 0)
+        return extension->listener;
+    if (pthread_create(&extension->server, NULL, serve_releases, extension)) {
+        close(extension->listener);
+        return KVSPACE_BACKEND;
+    }
+    return KVSPACE_OK;
+#else
+    (void)extension;
+    return -ENOTSUP;
+#endif
 }
 static int register_extension(kvspace_t *store, kvspace_bytes_t reclaimer, kvspace_resource_release_t release,
-                              void *context, void *library) {
+                              void *context, void *library, bool shared) {
     if (!store || store->process_id != (uint32_t)getpid() || !valid_identifier(reclaimer) || !release)
         return KVSPACE_INVALID;
     resource_extension_t *extension = malloc(sizeof *extension + reclaimer.length);
@@ -484,13 +519,11 @@ static int register_extension(kvspace_t *store, kvspace_bytes_t reclaimer, kvspa
     memcpy(extension->bytes, reclaimer.data, reclaimer.length);
     pthread_mutex_lock(&store->local_state_lock);
     resource_extension_t **link = extension_link(store, reclaimer);
-    int status = KVSPACE_CONFLICT;
-    if (!*link) {
-        status = pthread_create(&extension->worker, NULL, release_pending_resources, extension)
-            ? KVSPACE_BACKEND : KVSPACE_OK;
-        if (!status)
-            *link = extension;
-    }
+    int status = *link ? KVSPACE_CONFLICT : KVSPACE_OK;
+    if (!status && shared)
+        status = start_release_server(extension);
+    if (!status)
+        *link = extension;
     pthread_mutex_unlock(&store->local_state_lock);
     if (status)
         free(extension);
@@ -498,7 +531,11 @@ static int register_extension(kvspace_t *store, kvspace_bytes_t reclaimer, kvspa
 }
 KVSPACE_PUBLIC int kvspaceRegisterResourceExtension(void *handle, kvspace_bytes_t reclaimer,
                                                     kvspace_resource_release_t release, void *context) {
-    return register_extension(handle, reclaimer, release, context, NULL);
+    return register_extension(handle, reclaimer, release, context, NULL, false);
+}
+KVSPACE_PUBLIC int kvspaceServeResourceExtension(void *handle, kvspace_bytes_t reclaimer,
+                                                 kvspace_resource_release_t release, void *context) {
+    return register_extension(handle, reclaimer, release, context, NULL, true);
 }
 KVSPACE_PUBLIC int kvspaceLoadResourceExtension(void *handle, kvspace_bytes_t reclaimer, const char *library_path,
                                                 void *context) {
@@ -512,7 +549,7 @@ KVSPACE_PUBLIC int kvspaceLoadResourceExtension(void *handle, kvspace_bytes_t re
     if (!library)
         return KVSPACE_BACKEND;
     kvspace_resource_release_t release = (kvspace_resource_release_t)dlsym(library, KVSPACE_RESOURCE_EXTENSION_RELEASE_SYMBOL);
-    int status = register_extension(handle, reclaimer, release, context, library);
+    int status = register_extension(handle, reclaimer, release, context, library, false);
     if (status)
         dlclose(library);
     return status;
@@ -522,17 +559,20 @@ KVSPACE_PUBLIC int kvspaceUnregisterResourceExtension(void *handle, kvspace_byte
     if (!store || store->process_id != (uint32_t)getpid() || !valid_identifier(reclaimer))
         return KVSPACE_INVALID;
     pthread_mutex_lock(&store->local_state_lock);
-    resource_extension_t *extension = *extension_link(store, reclaimer);
-    if (!extension || pthread_equal(extension->worker, pthread_self()) ||
-        __atomic_exchange_n(&extension->stopping, true, __ATOMIC_ACQ_REL)) {
-        pthread_mutex_unlock(&store->local_state_lock);
-        return extension ? KVSPACE_CONFLICT : KVSPACE_MISSING;
+    resource_extension_t **link = extension_link(store, reclaimer);
+    resource_extension_t *extension = *link;
+    if (extension)
+        *link = extension->next;
+    pthread_mutex_unlock(&store->local_state_lock);
+    if (!extension)
+        return KVSPACE_MISSING;
+#ifdef __linux__
+    if (extension->endpoint) {
+        shutdown(extension->listener, SHUT_RDWR);
+        pthread_join(extension->server, NULL);
+        close(extension->listener);
     }
-    pthread_mutex_unlock(&store->local_state_lock);
-    pthread_join(extension->worker, NULL);
-    pthread_mutex_lock(&store->local_state_lock);
-    *extension_link(store, reclaimer) = extension->next;
-    pthread_mutex_unlock(&store->local_state_lock);
+#endif
     if (extension->library)
         dlclose(extension->library);
     free(extension);

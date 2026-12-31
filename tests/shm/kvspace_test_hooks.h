@@ -12,10 +12,10 @@ enum {
     KVSPACE_TEST_RESOURCE_COMMITTED,
     KVSPACE_TEST_RESOURCE_PUBLISHED,
     KVSPACE_TEST_RESOURCE_RECORDED,
-    KVSPACE_TEST_RESOURCE_RELEASED
+    KVSPACE_TEST_RESOURCE_RELEASED,
+    KVSPACE_TEST_RESOURCE_PHYSICAL_RELEASE
 };
 void kvspaceTestResourceFault(unsigned point);
-uint64_t kvspaceTestPendingVisits(void);
 uint64_t kvspaceTestResourceOffset(void *handle, const kvspace_resource_identity_t *identity);
 uint32_t kvspaceTestNameReferences(void *handle, const char *text);
 uint32_t kvspaceTestSharedNameReferences(void *handle, const void *bytes, uint64_t length);

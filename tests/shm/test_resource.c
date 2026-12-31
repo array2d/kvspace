@@ -8,7 +8,7 @@
 
 enum { MAXIMUM_ALLOCATIONS = 4096 };
 typedef struct {
-    unsigned live[MAXIMUM_ALLOCATIONS], attempts, releases, fail, blocked;
+    unsigned live[MAXIMUM_ALLOCATIONS], attempts, releases, fail;
 } provider_t;
 
 static int release_allocation(void *context, const kvspace_resource_identity_t *identity) {
@@ -20,10 +20,8 @@ static int release_allocation(void *context, const kvspace_resource_identity_t *
     if (number >= MAXIMUM_ALLOCATIONS)
         return -1;
     __atomic_add_fetch(&provider->attempts, 1, __ATOMIC_SEQ_CST);
-    while (__atomic_load_n(&provider->blocked, __ATOMIC_ACQUIRE))
-        usleep(1000);
     if (__atomic_exchange_n(&provider->fail, 0, __ATOMIC_ACQ_REL))
-        return -1;
+        return -EBUSY;
     if (__atomic_exchange_n(&provider->live[number], 0, __ATOMIC_ACQ_REL))
         __atomic_add_fetch(&provider->releases, 1, __ATOMIC_SEQ_CST);
     return 0;
@@ -76,6 +74,7 @@ static int bind_value(void *space, const char *key, kvspace_bytes_t reclaimer, u
     return kvspaceBindResource(space, KEY(key), &resource, expected);
 }
 static void publish(void *space, const char *key, uint32_t number) {
+    provider->live[number] = 1;
     CHECK(!bind_value(space, key, device, number, NULL));
     CHECK(state_of(space, device, number) == KVSPACE_RESOURCE_BOUND);
 }
@@ -107,25 +106,12 @@ static void check_missing(void *space, const char *key) {
     uint64_t length;
     CHECK(kvspaceReadResource(space, KEY(key), &resource, data, sizeof data, &length) == KVSPACE_MISSING);
 }
-static void acknowledge(void *space, kvspace_bytes_t reclaimer, uint32_t number) {
-    kvspace_resource_identity_t identity = identity_of(reclaimer, &number);
-    CHECK(state_of(space, reclaimer, number) == KVSPACE_RESOURCE_PENDING);
-    CHECK(!kvspaceAcknowledgeResourceRelease(space, &identity));
-    CHECK(!kvspaceAcknowledgeResourceRelease(space, &identity));
+static void check_released(void *space, kvspace_bytes_t reclaimer, uint32_t number) {
     CHECK(state_of(space, reclaimer, number) == KVSPACE_RESOURCE_ABSENT);
+    CHECK(!provider->live[number]);
 }
-static void check_empty(void *space, kvspace_bytes_t reclaimer) {
-    uint64_t length;
-    CHECK(kvspaceNextResourceRelease(space, reclaimer, NULL, 0, &length) == KVSPACE_MISSING && !length);
-}
-static uint32_t next_release(void *space, kvspace_bytes_t reclaimer) {
-    uint32_t number;
-    uint64_t length;
-    CHECK(kvspaceNextResourceRelease(space, reclaimer, &number, 1, &length) == KVSPACE_CAPACITY);
-    CHECK(length == sizeof number);
-    CHECK(!kvspaceNextResourceRelease(space, reclaimer, &number, sizeof number, &length));
-    CHECK(length == sizeof number);
-    return number;
+static void register_device(void *space) {
+    CHECK(!kvspaceRegisterResourceExtension(space, device, release_allocation, provider));
 }
 static void wait_for_child(pid_t child, int expected) {
     int result;
@@ -162,39 +148,16 @@ static void test_processes(void) {
     child = fork();
     if (!child) {
         void *space = connect_space();
+        CHECK(kvspaceDeleteTree(space, PATH("/model/")) == -ENOTCONN);
+        check_snapshot(space, "/model/@uint32:3/weight", NULL, 1);
+        register_device(space);
         CHECK(!kvspaceDeleteTree(space, PATH("/model/")));
+        check_released(space, device, 1);
         kvspaceClose(space);
         _exit(0);
     }
     wait_for_child(child, 0);
-    for (unsigned attempt = 0; attempt < 2; ++attempt) {
-        child = fork();
-        if (!child) {
-            void *holder = connect_space();
-            uint32_t number = next_release(holder, device);
-            CHECK(number == 1);
-            kvspace_resource_identity_t identity = identity_of(device, &number);
-            if (attempt)
-                CHECK(!release_allocation(provider, &identity));
-            _exit(0);
-        }
-        wait_for_child(child, 0);
-        CHECK(provider->live[1] == !attempt);
-    }
-    void *space = connect_space();
-    CHECK(next_release(space, device) == 1);
-    CHECK(bind_value(space, "/other", device, 1, NULL) == KVSPACE_CONFLICT);
-    publish(space, "/model/@uint32:3/weight", 2);
-    uint32_t number = 1;
-    kvspace_resource_identity_t identity = identity_of(device, &number);
-    CHECK(!release_allocation(provider, &identity));
-    CHECK(provider->releases == 1 && provider->attempts == 2);
-    acknowledge(space, device, 1);
-    check_snapshot(space, "/model/@uint32:3/weight", NULL, 2);
-    CHECK(!kvspaceFree(space, PATH("/model/@uint32:3/weight")));
-    acknowledge(space, device, 2);
-    check_empty(space, device);
-    kvspaceClose(space);
+    CHECK(!provider->live[1] && provider->releases == 1 && provider->attempts == 1);
 }
 
 static void test_bind_and_replace(void *space) {
@@ -204,15 +167,12 @@ static void test_bind_and_replace(void *space) {
     kvspace_resource_identity_t wrong = identity_of(network, &first);
     publish(space, "/tensor", first);
     CHECK(kvspaceResolveOffset(space, PATH("/tensor"), &offset) == KVSPACE_MANAGED);
-    CHECK(kvspaceAcknowledgeResourceRelease(space, &expected) == KVSPACE_MANAGED);
     CHECK(bind_value(space, "/other", device, first, NULL) == KVSPACE_CONFLICT);
     CHECK(bind_value(space, "/tensor", device, second, NULL) == KVSPACE_CONFLICT);
     CHECK(bind_value(space, "/tensor", device, second, &wrong) == KVSPACE_CONFLICT);
     CHECK(bind_value(space, "/tensor", device, first, &expected) == KVSPACE_CONFLICT);
     CHECK(!bind_value(space, "/other", network, first, NULL));
     CHECK(!kvspaceFree(space, PATH("/other")));
-    CHECK(next_release(space, network) == first);
-    check_empty(space, device);
     kvspaceTestResourceFault(KVSPACE_TEST_RESOURCE_FULL);
     CHECK(bind_value(space, "/tensor", device, second, &expected) == KVSPACE_BACKEND);
     CHECK(bind_value(space, "/discard/nested", device, third, NULL) == KVSPACE_BACKEND);
@@ -222,7 +182,6 @@ static void test_bind_and_replace(void *space) {
     check_snapshot(space, "/tensor", NULL, first);
     CHECK(kvspaceRealloc(space, PATH("/tensor"), 2097152, 0, &offset) == KVSPACE_BACKEND);
     check_snapshot(space, "/tensor", NULL, first);
-    check_empty(space, device);
     CHECK(!kvspaceSetResourceAttributes(space, &expected, (kvspace_bytes_t){updated_attributes, sizeof updated_attributes}));
     CHECK(kvspaceSetResourceAttributes(space, &expected, (kvspace_bytes_t){attributes, 2}) == KVSPACE_INVALID);
     kvspace_resource_t resource;
@@ -233,7 +192,6 @@ static void test_bind_and_replace(void *space) {
     CHECK(!memcmp(resource.descriptor.data, &first, sizeof first));
     CHECK(resource.storage == KVSPACE_STORAGE_DEVICE_MEMORY);
     CHECK(state_of(space, device, first) == KVSPACE_RESOURCE_BOUND);
-    check_empty(space, device);
     resource.identity = identity_of(device, &second);
     resource.storage = KVSPACE_STORAGE_INLINE;
     CHECK(kvspaceBindResource(space, PATH("/tensor"), &resource, &expected) == KVSPACE_INVALID);
@@ -243,9 +201,8 @@ static void test_bind_and_replace(void *space) {
     resource.attributes = (kvspace_bytes_t){0};
     CHECK(!kvspaceBindResource(space, PATH("/tensor"), &resource, &expected));
     CHECK(kvspaceSetResourceAttributes(space, &expected, resource.attributes) == KVSPACE_MISSING);
-    CHECK(next_release(space, device) == first);
-    acknowledge(space, network, first);
-    acknowledge(space, device, first);
+    check_released(space, network, first);
+    check_released(space, device, first);
     CHECK(state_of(space, device, second) == KVSPACE_RESOURCE_BOUND);
     CHECK(!kvspaceReadResource(space, PATH("/tensor"), &resource, buffer, sizeof buffer, &length));
     CHECK(resource.storage == KVSPACE_STORAGE_NETWORK && !resource.attributes.length);
@@ -257,7 +214,7 @@ static void test_bind_and_replace(void *space) {
     check_missing(space, "/tensor");
     CHECK(bind_value(space, "/tensor", device, third, NULL) == KVSPACE_CONFLICT);
     CHECK(!kvspaceFree(space, PATH("/tensor")));
-    acknowledge(space, device, second);
+    check_released(space, device, second);
     publish(space, "/tensor", third);
     expected = identity_of(device, &third);
     previous = kvspaceTestResourceOffset(space, &expected);
@@ -265,9 +222,8 @@ static void test_bind_and_replace(void *space) {
     CHECK(offset != previous);
     head = (const void *)(kvspaceXvalueInProcessAddress(space) + offset);
     CHECK(head->bodylen == 8192 && kvspaceXvalueHeadStorage(head) == KVSPACE_STORAGE_INLINE);
-    acknowledge(space, device, third);
+    check_released(space, device, third);
     CHECK(!kvspaceFree(space, PATH("/tensor")));
-    check_empty(space, device);
 }
 
 static void test_directories(void *space) {
@@ -292,25 +248,23 @@ static void test_directories(void *space) {
                                buffer, sizeof buffer, &length));
     CHECK(resource.storage == KVSPACE_STORAGE_LOCAL && !memcmp(resource.descriptor.data, "child", 5));
     CHECK(kvspaceFree(space, PATH("/a/")) == KVSPACE_HAS_CHILDREN);
-    check_empty(space, device);
     CHECK(!kvspaceDeleteTree(space, PATH("/a/")));
     CHECK(!kvspaceDeleteTree(space, PATH("/a/")));
     CHECK(kvspaceReadResource(space, &segment, 1, &directory, KVSPACE_KEY_SEGMENTS, &resource,
                               buffer, sizeof buffer, &length) == KVSPACE_ANCHOR_INVALID);
-    acknowledge(space, device, 23);
-    acknowledge(space, device, 22);
+    check_released(space, device, 23);
+    check_released(space, device, 22);
     check_snapshot(space, "/a", NULL, 21);
     CHECK(!kvspaceFree(space, PATH("/")));
-    acknowledge(space, device, 21);
+    check_released(space, device, 21);
     publish(space, "/a/b", 24);
     CHECK(!kvspaceDeleteTree(space, PATH("/")));
-    acknowledge(space, device, 24);
+    check_released(space, device, 24);
     CHECK(!kvspaceAnchorOf(space, PATH("/"), &current));
     CHECK(root.node_offset == current.node_offset && root.epoch == current.epoch);
     check_snapshot(space, "", &root, 20);
-    check_empty(space, device);
     CHECK(!kvspaceRealloc(space, PATH("/"), 0, 0, &length));
-    acknowledge(space, device, 20);
+    check_released(space, device, 20);
 }
 static void test_copy(void *space) {
     uint64_t offset;
@@ -333,9 +287,8 @@ static void test_copy(void *space) {
     check_snapshot(space, "/target/", NULL, 33);
     check_snapshot(space, "/target/plain", NULL, 34);
     check_snapshot(space, "/target/other", NULL, 35);
-    check_empty(space, device);
     CHECK(!kvspaceFree(space, PATH("/source/nested/external")));
-    acknowledge(space, device, 31);
+    check_released(space, device, 31);
     CHECK(!kvspaceRealloc(space, PATH("/source/invalid"), 8, 0, &offset));
     kvspaceXvalueHead *invalid = (void *)(kvspaceXvalueInProcessAddress(space) + offset);
     invalid->storage = UINT8_MAX;
@@ -343,30 +296,29 @@ static void test_copy(void *space) {
     check_snapshot(space, "/target/", NULL, 33);
     check_snapshot(space, "/target/plain", NULL, 34);
     check_snapshot(space, "/target/other", NULL, 35);
-    check_empty(space, device);
     CHECK(!kvspaceFree(space, PATH("/source/invalid")));
     CHECK(!kvspaceCopyTree(space, PATH("/source/"), PATH("/target/")));
-    acknowledge(space, device, 33);
-    acknowledge(space, device, 34);
-    acknowledge(space, device, 35);
+    check_released(space, device, 33);
+    check_released(space, device, 34);
+    check_released(space, device, 35);
     check_snapshot(space, "/source", NULL, 30);
     check_snapshot(space, "/target", NULL, 32);
     CHECK(!kvspaceCopy(space, PATH("/source/plain"), PATH("/target")));
     CHECK(!kvspaceResolveOffset(space, PATH("/target"), &offset));
     CHECK(!memcmp(kvspaceXvalueInProcessAddress(space) + offset + KVSPACE_XVALUE_HEAD_LEN, "original", 8));
-    acknowledge(space, device, 32);
+    check_released(space, device, 32);
     CHECK(!kvspaceDeleteTree(space, PATH("/")));
-    acknowledge(space, device, 30);
-    check_empty(space, device);
+    check_released(space, device, 30);
 }
 
-enum interruption { FIRST_BIND, SWAP_BINDING, REMOVE_KEY, RESET_INLINE, CONFIRM_RELEASE, EDIT_ATTRIBUTES };
+enum interruption { FIRST_BIND, SWAP_BINDING, REMOVE_KEY, RESET_INLINE, EDIT_ATTRIBUTES };
 static void interrupt_writer(enum interruption operation, unsigned point, uint32_t previous, uint32_t replacement) {
     pid_t child = fork();
     if (!child) {
         void *space = connect_space();
         kvspace_resource_identity_t identity = identity_of(device, &previous);
         uint64_t offset;
+        register_device(space);
         kvspaceTestResourceFault(point);
         switch (operation) {
         case FIRST_BIND:
@@ -380,9 +332,6 @@ static void interrupt_writer(enum interruption operation, unsigned point, uint32
             break;
         case RESET_INLINE:
             kvspaceRealloc(space, PATH("/deep/sub/key"), 96, 0, &offset);
-            break;
-        case CONFIRM_RELEASE:
-            kvspaceAcknowledgeResourceRelease(space, &identity);
             break;
         case EDIT_ATTRIBUTES:
             kvspaceSetResourceAttributes(space, &identity, (kvspace_bytes_t){updated_attributes, sizeof updated_attributes});
@@ -410,23 +359,18 @@ static void test_writer_exit(void *space) {
         uint32_t live = committed ? second : first;
         check_snapshot(space, "/deep/sub/key", NULL, live);
         if (committed) {
-            CHECK(next_release(space, device) == first);
-            interrupt_writer(CONFIRM_RELEASE, point, first, 0);
             CHECK(state_of(space, device, first) == KVSPACE_RESOURCE_ABSENT);
         } else {
             CHECK(state_of(space, device, second) == KVSPACE_RESOURCE_ABSENT);
         }
-        check_empty(space, device);
         interrupt_writer(REMOVE_KEY, point, live, 0);
         CHECK(!kvspaceListLength(space, PATH("/"), &count, &maximum) && count == !committed);
         if (!committed) {
             check_snapshot(space, "/deep/sub/key", NULL, live);
             CHECK(!kvspaceFree(space, PATH("/deep/sub/key")));
-            interrupt_writer(CONFIRM_RELEASE, point, live, 0);
         }
         check_missing(space, "/deep/sub/key");
-        CHECK(next_release(space, device) == live);
-        acknowledge(space, device, live);
+        check_released(space, device, live);
         live = first + 2;
         publish(space, "/deep/sub/key", live);
         interrupt_writer(RESET_INLINE, point, live, 0);
@@ -437,10 +381,9 @@ static void test_writer_exit(void *space) {
             CHECK(head->bodylen == 96 && !head->attrslen && kvspaceXvalueHeadStorage(head) == KVSPACE_STORAGE_INLINE);
         } else {
             check_snapshot(space, "/deep/sub/key", NULL, live);
-            check_empty(space, device);
         }
         CHECK(!kvspaceFree(space, PATH("/deep/sub/key")));
-        acknowledge(space, device, live);
+        check_released(space, device, live);
         if (point != KVSPACE_TEST_RESOURCE_PUBLISHED) {
             ++live;
             publish(space, "/deep/sub/key", live);
@@ -449,11 +392,16 @@ static void test_writer_exit(void *space) {
             uint8_t buffer[200];
             CHECK(!kvspaceReadResource(space, PATH("/deep/sub/key"), &resource, buffer, sizeof buffer, &offset));
             CHECK(resource.attributes.length == (committed ? sizeof updated_attributes : sizeof attributes));
-            check_empty(space, device);
             CHECK(!kvspaceDeleteTree(space, PATH("/deep/")));
-            acknowledge(space, device, live);
+            check_released(space, device, live);
         }
     }
+    publish(space, "/deep/sub/key", 699);
+    unsigned releases = provider->releases;
+    interrupt_writer(REMOVE_KEY, KVSPACE_TEST_RESOURCE_PHYSICAL_RELEASE, 699, 0);
+    CHECK(!provider->live[699]);
+    check_missing(space, "/deep/sub/key");
+    CHECK(provider->releases == releases + 1);
     publish(space, "/deep/sub/key", 700);
     interrupt_writer(REMOVE_KEY, KVSPACE_TEST_RESOURCE_COMMITTED, 700, 0);
     pid_t child = fork();
@@ -467,64 +415,95 @@ static void test_writer_exit(void *space) {
     CHECK(!kvspaceMakeIndex(space, PATH("/writer/")));
     CHECK(!kvspaceFree(space, PATH("/writer/")));
     check_missing(space, "/deep/sub/key");
-    acknowledge(space, device, 700);
-    check_empty(space, device);
+    check_released(space, device, 700);
 }
 
-static void wait_until_reclaimed(void *space, kvspace_bytes_t reclaimer, uint32_t number) {
-    for (unsigned attempt = 0; attempt < 3000; ++attempt) {
-        if (state_of(space, reclaimer, number) == KVSPACE_RESOURCE_ABSENT)
-            return;
-        usleep(1000);
-    }
-    CHECK(0);
-}
 static void test_extensions(void *space) {
     CHECK(kvspaceLoadResourceExtension(space, device, "/no/kvspace/extension", provider) == KVSPACE_MISSING);
     CHECK(kvspaceLoadResourceExtension(space, device, KVSPACE_LIBRARY_PATH, provider) == KVSPACE_INVALID);
     CHECK(kvspaceRegisterResourceExtension(space, device, NULL, provider) == KVSPACE_INVALID);
-    provider->live[40] = provider->live[41] = 1;
-    provider->fail = provider->blocked = 1;
-    unsigned attempts = provider->attempts;
-    unsigned releases = provider->releases;
+    CHECK(!kvspaceLoadResourceExtension(space, device, RESOURCE_EXTENSION_PATH, provider));
+    CHECK(kvspaceRegisterResourceExtension(space, device, release_allocation, provider) == KVSPACE_CONFLICT);
     publish(space, "/gpu", 40);
-    CHECK(!bind_value(space, "/object", network, 41, NULL));
-    CHECK(!kvspaceFree(space, PATH("/object")));
+    unsigned attempts = provider->attempts;
+    provider->fail = 1;
+    CHECK(kvspaceFree(space, PATH("/gpu")) == -EBUSY);
+    CHECK(provider->live[40] && provider->attempts == attempts + 1);
+    check_snapshot(space, "/gpu", NULL, 40);
+    CHECK(!kvspaceUnregisterResourceExtension(space, device));
+    CHECK(kvspaceUnregisterResourceExtension(space, device) == KVSPACE_MISSING);
+    CHECK(kvspaceFree(space, PATH("/gpu")) == -ENOTCONN);
+    check_snapshot(space, "/gpu", NULL, 40);
+    register_device(space);
+    CHECK(provider->attempts == attempts + 1);
+    CHECK(!kvspaceFree(space, PATH("/gpu")));
+    check_released(space, device, 40);
+    CHECK(provider->attempts == attempts + 2);
+}
+
+static void test_failed_replacement(void *space) {
+    uint32_t first = 42;
+    kvspace_resource_identity_t expected = identity_of(device, &first);
+    publish(space, "/target/data", first);
+    uint64_t offset;
+    CHECK(!kvspaceRealloc(space, PATH("/source/data"), 32, 0, &offset));
+    for (unsigned iteration = 0; iteration < 128; ++iteration) {
+        provider->fail = 1;
+        CHECK(kvspaceRealloc(space, PATH("/target/data"), 65536, 0, &offset) == -EBUSY);
+        CHECK(!offset);
+        provider->fail = 1;
+        CHECK(kvspaceRealloc(space, PATH("/target/data"), 1, 0, &offset) == -EBUSY);
+        provider->fail = 1;
+        CHECK(bind_value(space, "/target/data", device, 43, &expected) == -EBUSY);
+        CHECK(state_of(space, device, 43) == KVSPACE_RESOURCE_ABSENT);
+        provider->fail = 1;
+        CHECK(kvspaceCopy(space, PATH("/source/data"), PATH("/target/data")) == -EBUSY);
+        provider->fail = 1;
+        CHECK(kvspaceCopyTree(space, PATH("/source/"), PATH("/target/")) == -EBUSY);
+        provider->fail = 1;
+        CHECK(kvspaceDeleteTree(space, PATH("/target/")) == -EBUSY);
+        check_snapshot(space, "/target/data", NULL, first);
+        CHECK(provider->live[first]);
+    }
+    CHECK(!kvspaceDeleteTree(space, PATH("/")));
+    check_released(space, device, first);
+}
+
+#ifdef __linux__
+static void test_remote_release(void *space) {
+    int ready[2], finished[2];
+    CHECK(!pipe(ready) && !pipe(finished));
     pid_t child = fork();
+    char signal = 0;
     if (!child) {
         void *holder = connect_space();
-        CHECK(!kvspaceLoadResourceExtension(holder, device, RESOURCE_EXTENSION_PATH, provider));
-        CHECK(kvspaceRegisterResourceExtension(holder, device, release_allocation, provider) == KVSPACE_CONFLICT);
-        wait_until_reclaimed(holder, device, 40);
-        CHECK(!kvspaceUnregisterResourceExtension(holder, device));
-        CHECK(kvspaceUnregisterResourceExtension(holder, device) == KVSPACE_MISSING);
+        CHECK(!kvspaceServeResourceExtension(holder, device, release_allocation, provider));
+        publish(holder, "/remote", 44);
+        publish(holder, "/deep/sub/key", 45);
+        CHECK(write(ready[1], &signal, 1) == 1);
+        CHECK(read(finished[0], &signal, 1) == 1);
         kvspaceClose(holder);
         _exit(0);
     }
-    CHECK(!kvspaceFree(space, PATH("/gpu")));
-    for (unsigned attempt = 0; attempt < 3000 && __atomic_load_n(&provider->attempts, __ATOMIC_ACQUIRE) == attempts; ++attempt)
-        usleep(1000);
-    CHECK(__atomic_load_n(&provider->attempts, __ATOMIC_ACQUIRE) == attempts + 1);
-    CHECK(next_release(space, device) == 40);
-    uint64_t offset;
-    CHECK(!kvspaceRealloc(space, PATH("/independent"), 8, 0, &offset));
-    CHECK(!kvspaceResolveOffset(space, PATH("/independent"), &offset));
-    CHECK(!kvspaceFree(space, PATH("/independent")));
-    __atomic_store_n(&provider->blocked, 0, __ATOMIC_RELEASE);
+    CHECK(child > 0 && read(ready[0], &signal, 1) == 1);
+    provider->fail = 1;
+    CHECK(kvspaceFree(space, PATH("/remote")) == -EBUSY);
+    check_snapshot(space, "/remote", NULL, 44);
+    CHECK(provider->live[44]);
+    CHECK(!kvspaceFree(space, PATH("/remote")));
+    check_released(space, device, 44);
+    unsigned attempts = provider->attempts;
+    interrupt_writer(REMOVE_KEY, KVSPACE_TEST_RESOURCE_PHYSICAL_RELEASE, 45, 0);
+    check_released(space, device, 45);
+    CHECK(provider->attempts == attempts + 1);
+    CHECK(write(finished[1], &signal, 1) == 1);
     wait_for_child(child, 0);
-    CHECK(provider->attempts == attempts + 2 && provider->releases == releases + 1);
-    CHECK(!provider->live[40] && provider->live[41]);
-    CHECK(next_release(space, network) == 41);
-    void *holder = connect_space();
-    uint8_t name[] = "dev\0net";
-    CHECK(!kvspaceRegisterResourceExtension(holder, (kvspace_bytes_t){name, 7}, release_allocation, provider));
-    memset(name, 0, sizeof name);
-    wait_until_reclaimed(space, network, 41);
-    kvspaceClose(holder);
-    CHECK(provider->attempts == attempts + 3 && provider->releases == releases + 2);
-    CHECK(!provider->live[41]);
-    check_empty(space, network);
+    close(ready[0]);
+    close(ready[1]);
+    close(finished[0]);
+    close(finished[1]);
 }
+#endif
 
 static int allocate_and_publish(void *space, uint32_t number, const kvspace_resource_identity_t *expected) {
     if (provider->fail)
@@ -570,25 +549,21 @@ static void test_capacity(void *space) {
     CHECK(allocate_and_publish(space, 53, &identity) == KVSPACE_BACKEND);
     CHECK(provider->live[number] && !provider->live[53] && provider->releases == releases + 2);
     check_snapshot(space, "/full/", NULL, number);
-    check_empty(space, device);
     kvspaceTestResourceFault(KVSPACE_TEST_RESOURCE_FULL);
     CHECK(!kvspaceFree(space, PATH("/full/")));
     kvspaceTestResourceFault(0);
-    CHECK(next_release(space, device) == number);
     uint32_t successor = 54;
     kvspace_resource_identity_t current = identity_of(device, &successor);
     CHECK(!allocate_and_publish(space, successor, NULL));
     CHECK(!kvspaceAnchorOf(space, PATH("/full/"), &replacement));
     CHECK(original.node_offset == replacement.node_offset && original.epoch != replacement.epoch);
     CHECK(kvspaceTestResourceOffset(space, &current) == previous_offset);
-    CHECK(!release_allocation(provider, &identity));
-    acknowledge(space, device, number);
+    check_released(space, device, number);
     CHECK(!provider->live[number] && provider->releases == releases + 3);
     CHECK(provider->live[successor]);
     check_snapshot(space, "", &replacement, successor);
     CHECK(!kvspaceFree(space, PATH("/full/")));
-    CHECK(!release_allocation(provider, &current));
-    acknowledge(space, device, successor);
+    check_released(space, device, successor);
     CHECK(!kvspaceDeleteTree(space, PATH("/fill/")));
 }
 
@@ -605,6 +580,7 @@ static void replace_snapshot(void *space, uint32_t number) {
         .attributes = {metadata, sizeof metadata},
         .storage = number % 2 ? KVSPACE_STORAGE_NETWORK : KVSPACE_STORAGE_DEVICE_MEMORY
     };
+    provider->live[number] = 1;
     CHECK(!kvspaceBindResource(space, PATH("/series"), &resource, number == FIRST_SNAPSHOT ? NULL : &expected));
 }
 static void test_concurrent_snapshots(void *space) {
@@ -612,6 +588,7 @@ static void test_concurrent_snapshots(void *space) {
     pid_t child = fork();
     if (!child) {
         void *writer = connect_space();
+        register_device(writer);
         for (uint32_t number = FIRST_SNAPSHOT + 1; number <= LAST_SNAPSHOT; ++number)
             replace_snapshot(writer, number);
         kvspaceClose(writer);
@@ -636,48 +613,8 @@ static void test_concurrent_snapshots(void *space) {
     } while (last < LAST_SNAPSHOT);
     wait_for_child(child, 0);
     CHECK(!kvspaceFree(space, PATH("/series")));
-    for (unsigned count = FIRST_SNAPSHOT; count <= LAST_SNAPSHOT; ++count) {
-        uint32_t number = next_release(space, device);
-        CHECK(number >= FIRST_SNAPSHOT && number <= LAST_SNAPSHOT);
-        acknowledge(space, device, number);
-    }
-    check_empty(space, device);
-}
-
-static void test_pending_work(void *space) {
-    enum { FIRST = 10000, LIVE = 4096 };
-    char path[64];
-    CHECK(!kvspaceMakeIndex(space, PATH("/live/")));
-    kvspace_anchor_t anchor;
-    CHECK(!kvspaceAnchorOf(space, PATH("/live/"), &anchor));
-    uint64_t offset;
-    CHECK(!kvspaceRealloc(space, PATH("/live/plain"), 8, 0, &offset));
-    for (uint32_t index = 0; index < LIVE; ++index) {
-        snprintf(path, sizeof path, "/live/@uint32:%u", index);
-        publish(space, path, FIRST + index);
-    }
-    check_empty(space, device);
-    CHECK(kvspaceTestPendingVisits() == 0);
-    unsigned attempts = provider->attempts;
-    CHECK(!kvspaceRegisterResourceExtension(space, network, release_allocation, provider));
-    for (unsigned index = 0; index < LIVE; ++index) {
-        uint64_t resolved;
-        CHECK(!kvspaceResolveOffset(space, "plain", 5, &anchor, KVSPACE_TEXT_STRICT, &resolved) && resolved == offset);
-        CHECK(!kvspaceResolveOffset(space, PATH("/live/plain"), &resolved) && resolved == offset);
-    }
-    CHECK(!kvspaceUnregisterResourceExtension(space, network) && provider->attempts == attempts);
-    CHECK(!kvspaceFree(space, PATH("/live/@uint32:0")));
-    CHECK(next_release(space, device) == FIRST && kvspaceTestPendingVisits() == 1);
-    acknowledge(space, device, FIRST);
-    check_empty(space, device);
-    CHECK(kvspaceTestPendingVisits() == 0);
-    CHECK(!kvspaceDeleteTree(space, PATH("/live/")));
-    for (unsigned index = 1; index < LIVE; ++index) {
-        uint32_t number = next_release(space, device);
-        CHECK(number > FIRST && number < FIRST + LIVE && kvspaceTestPendingVisits() == 1);
-        acknowledge(space, device, number);
-    }
-    check_empty(space, device);
+    for (unsigned number = FIRST_SNAPSHOT; number <= LAST_SNAPSHOT; ++number)
+        check_released(space, device, number);
 }
 
 int main(void) {
@@ -689,16 +626,18 @@ int main(void) {
     CHECK(provider != MAP_FAILED);
     test_processes();
     void *space = connect_space();
-    test_pending_work(space);
+#ifdef __linux__
+    test_remote_release(space);
+#endif
+    test_extensions(space);
+    CHECK(!kvspaceRegisterResourceExtension(space, network, release_allocation, provider));
+    test_failed_replacement(space);
     test_concurrent_snapshots(space);
     test_capacity(space);
-    test_extensions(space);
     test_writer_exit(space);
     test_directories(space);
     test_copy(space);
     test_bind_and_replace(space);
-    check_empty(space, device);
-    check_empty(space, network);
     kvspaceClose(space);
     CHECK(!munmap(provider, sizeof *provider));
     char path[320];
